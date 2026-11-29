@@ -1,0 +1,3 @@
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**
+-keep class org.ed22.web22.** extends androidx.work.ListenableWorker { public <init>(...); }

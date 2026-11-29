@@ -1,0 +1,350 @@
+package org.ed22.web22
+
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ProgressBar
+import android.widget.Toast
+import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import java.net.URLEncoder
+import org.ed22.web22.core.Policy
+import org.ed22.web22.core.Tracker
+import org.ed22.web22.core.asMap
+import org.ed22.web22.core.asNum
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var app: Ed22App
+    private lateinit var web: WebView
+    private lateinit var address: EditText
+    private lateinit var progress: ProgressBar
+    private lateinit var cover: View
+    private lateinit var tracker: Tracker
+    private var guard: ImageGuard? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    @Volatile private var lastTouch = SystemClock.elapsedRealtime()
+    @Volatile private var foreground = false
+    @Volatile private var currentUrl = ""
+    private var lastLogged: String? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+    private val ticker = object : Runnable {
+        override fun run() { tracker.tick(); handler.postDelayed(this, 5_000) }
+    }
+
+    private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data))
+        fileCallback = null
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        app = application as Ed22App
+        WebView.setWebContentsDebuggingEnabled(app.config.allowDebugging)
+        setContentView(R.layout.activity_main)
+
+        val root = findViewById<View>(R.id.root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        web = findViewById(R.id.web)
+        address = findViewById(R.id.address)
+        progress = findViewById(R.id.progress)
+        cover = findViewById(R.id.cover)
+
+        findViewById<ImageButton>(R.id.back).setOnClickListener { if (web.canGoBack()) web.goBack() }
+        findViewById<ImageButton>(R.id.forward).setOnClickListener { if (web.canGoForward()) web.goForward() }
+        findViewById<ImageButton>(R.id.reload).setOnClickListener { web.reload() }
+        findViewById<ImageButton>(R.id.home).setOnClickListener { load(app.config.homepage) }
+        findViewById<ImageButton>(R.id.shield).setOnClickListener { showMyTime() }
+        findViewById<Button>(R.id.coverBack).setOnClickListener {
+            guard?.hideCover()
+            if (web.canGoBack()) web.goBack() else load(app.config.homepage)
+        }
+        address.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_GO || enter) {
+                navigate(address.text.toString())
+                address.clearFocus()
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0)
+                true
+            } else false
+        }
+
+        configureWebView()
+
+        tracker = Tracker(
+            log = app.log, categorizer = app.categorizer, idleThresholdSec = app.config.idleThresholdSec,
+            getActive = {
+                val url = currentUrl
+                if (!url.startsWith("http")) null
+                else Tracker.Active(Policy.hostOf(url), foreground, (SystemClock.elapsedRealtime() - lastTouch) / 1000.0, audio.isMusicActive)
+            },
+        )
+
+        if (app.config.imageFilterEnabled) {
+            val classifier = NsfwClassifier.load(this)
+            if (classifier != null) {
+                guard = ImageGuard(this, web, app, classifier, cover) { currentUrl }
+                app.imageFilterActive = true
+            } else {
+                app.imageFilterActive = false
+                app.log.append("filter_unavailable", mapOf("reason" to "model_missing_or_invalid"))
+            }
+        }
+
+        onBackPressedDispatcher.addCallback(this) {
+            if (cover.visibility == View.VISIBLE) { guard?.hideCover(); if (web.canGoBack()) web.goBack() }
+            else if (web.canGoBack()) web.goBack()
+            else moveTaskToBack(true)
+        }
+
+        if (savedInstanceState != null) web.restoreState(savedInstanceState)
+        else load(intent?.data?.toString() ?: app.config.homepage)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            setSupportMultipleWindows(false) // target=_blank opens in this view, so it's tracked
+            javaScriptCanOpenWindowsAutomatically = false
+            mediaPlaybackRequiresUserGesture = true
+            safeBrowsingEnabled = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true) // needed for school sign-in (Google/Microsoft)
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
+                val url = request.url.toString()
+                Policy.blockReason(url, app.config.policy, app.categorizer)?.let { onBlocked(url, it); return true }
+                if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { view.loadUrl(it); return true }
+                if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url) && request.method == "GET" && !request.isRedirect) {
+                    view.loadUrl(url, mapOf("YouTube-Restrict" to app.config.youtubeRestrict)); return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (url == null) return
+                Policy.blockReason(url, app.config.policy, app.categorizer)?.let { view.stopLoading(); onBlocked(url, it); return }
+                currentUrl = url
+                guard?.onNavigation()
+                updateAddress(url)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                if (url == null) return
+                currentUrl = url
+                if (!isReload) logVisit(url)
+                updateAddress(url)
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) { guard?.scanSoon() }
+
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                recreate(); return true
+            }
+        }
+
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progress.progress = newProgress
+                progress.visibility = if (newProgress in 1..99) View.VISIBLE else View.INVISIBLE
+            }
+            override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+            override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) = callback.invoke(origin, false, false)
+            override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = cb
+                return try { filePicker.launch(params.createIntent()); true } catch (e: Exception) { fileCallback = null; false }
+            }
+        }
+
+        web.setDownloadListener { url, _, contentDisposition, mime, _ ->
+            val name = URLUtil.guessFileName(url, contentDisposition, mime)
+            val host = Policy.hostOf(url)
+            if (!url.startsWith("http") || Policy.downloadBlocked(name, app.config.policy)) {
+                app.log.append("download", mapOf("host" to host, "filename" to name, "mime" to mime, "state" to "blocked"))
+                Toast.makeText(this, getString(R.string.download_blocked, name), Toast.LENGTH_LONG).show()
+                return@setDownloadListener
+            }
+            val req = DownloadManager.Request(Uri.parse(url))
+                .setMimeType(mime)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            else req.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name)
+            getSystemService(DownloadManager::class.java).enqueue(req)
+            app.log.append("download", mapOf("host" to host, "filename" to name, "mime" to mime, "state" to "started"))
+            Toast.makeText(this, getString(R.string.download_started, name), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---------------- navigation ----------------
+
+    private fun navigate(input: String) = load(Policy.normalizeInput(input, app.config.homepage, app.config.searchUrl))
+
+    private fun load(target: String) {
+        var url = target
+        Policy.blockReason(url, app.config.policy, app.categorizer)?.let { onBlocked(url, it); return }
+        if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { url = it }
+        if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url)) web.loadUrl(url, mapOf("YouTube-Restrict" to app.config.youtubeRestrict))
+        else web.loadUrl(url)
+    }
+
+    private fun onBlocked(url: String, reason: String) {
+        app.log.append("blocked", mapOf("url" to Policy.sanitizeForLog(url, app.config.logFullUrl), "host" to Policy.hostOf(url), "reason" to reason))
+        web.loadUrl("${Policy.ASSET_PREFIX}blocked.html?u=${URLEncoder.encode(url, "UTF-8")}&r=${URLEncoder.encode(reason, "UTF-8")}")
+    }
+
+    private fun logVisit(url: String) {
+        if (!url.startsWith("http")) return
+        val clean = Policy.sanitizeForLog(url, app.config.logFullUrl)
+        if (clean == lastLogged) return
+        lastLogged = clean
+        val host = Policy.hostOf(url)
+        app.log.append("visit", mapOf("url" to clean, "host" to host, "category" to app.categorizer.categorize(host)))
+    }
+
+    private fun updateAddress(url: String) {
+        if (!address.hasFocus()) address.setText(if (url.startsWith(Policy.ASSET_PREFIX)) "" else url)
+    }
+
+    // ---------------- "My time" transparency panel ----------------
+
+    private fun fmt(sec: Double): String {
+        val s = sec.toLong(); val h = s / 3600; val m = (s % 3600) / 60
+        return when { h > 0 -> "${h}h ${m}m"; m > 0 -> "${m}m"; else -> "${s}s" }
+    }
+
+    private fun showMyTime() {
+        tracker.flush()
+        val summary = app.reporter.buildSummary(app.log.localDate(System.currentTimeMillis()))
+        val stats = summary["stats"].asMap()
+        val labels = mapOf(
+            "education" to "Learning", "reference" to "Reference", "search" to "Search", "productivity" to "Schoolwork tools",
+            "communication" to "Communication", "ai_tools" to "AI tools", "video" to "Video", "social" to "Social",
+            "games" to "Games", "news" to "News", "shopping" to "Shopping", "other" to "Other",
+        )
+        val sb = StringBuilder()
+        sb.append("Active today: ${fmt(stats["activeSeconds"].asNum())}\n\n")
+        stats["byCategory"].asMap().entries.sortedByDescending { it.value.asNum() }.forEach {
+            sb.append("• ${labels[it.key] ?: it.key}: ${fmt(it.value.asNum())}\n")
+        }
+        val top = (stats["topSites"] as? List<*>).orEmpty().take(5).map { it.asMap() }
+        if (top.isNotEmpty()) {
+            sb.append("\nTop sites\n")
+            top.forEach { sb.append("• ${it["host"]} · ${fmt(it["seconds"].asNum())}\n") }
+        }
+        sb.append("\nWhat 22Web records\n")
+        sb.append("• Addresses of pages you open").append(if (app.config.logFullUrl) " (full address)" else " (without search terms)").append(".\n")
+        sb.append("• Active time in each category, only while 22Web is open and in use.\n")
+        sb.append("• Blocked pages and downloads.\n")
+        if (app.imageFilterActive) sb.append("• Pictures on screen are checked on this device. Explicit ones are blurred, and Ed22 is told a picture was flagged (the address and scores, not the picture itself).\n")
+        sb.append("• Records are kept ${app.config.retentionDays} days and can't be erased from this device. A daily summary is sent to Ed22.\n")
+        sb.append("• Not recorded: what you type into pages, passwords, or messages.")
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.my_time_title)
+            .setMessage(sb.toString())
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    // ---------------- lifecycle ----------------
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        lastTouch = SystemClock.elapsedRealtime()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        lastTouch = SystemClock.elapsedRealtime()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.toString()?.let { load(it) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.refreshConfig()
+        foreground = true
+        lastTouch = SystemClock.elapsedRealtime()
+        tracker.resetClock()
+        handler.removeCallbacks(ticker)
+        handler.postDelayed(ticker, 5_000)
+        guard?.start()
+        web.onResume()
+    }
+
+    override fun onPause() {
+        tracker.tick()
+        foreground = false
+        handler.removeCallbacks(ticker)
+        tracker.flush()
+        guard?.stop()
+        web.onPause()
+        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    override fun onDestroy() {
+        guard?.shutdown()
+        if (isFinishing) app.log.append("app_stop", emptyMap())
+        web.destroy()
+        super.onDestroy()
+    }
+}

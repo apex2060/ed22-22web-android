@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction android:key="report_endpoint" android:restrictionType="string" android:title="@string/r_report_endpoint_t" android:description="@string/r_report_endpoint_d" android:defaultValue="https://us.ed22.org/project/me/cloud/security" />
+    <restriction android:key="filter_endpoint" android:restrictionType="string" android:title="@string/r_filter_endpoint_t" android:description="@string/r_filter_endpoint_d" android:defaultValue="https://us.ed22.org/mobile/filterCheck" />
+    <restriction android:key="device_token" android:restrictionType="string" android:title="@string/r_device_token_t" android:description="@string/r_device_token_d" />
+    <restriction android:key="device_id" android:restrictionType="string" android:title="@string/r_device_id_t" android:description="@string/r_device_id_d" />
+    <restriction android:key="school_id" android:restrictionType="string" android:title="@string/r_school_id_t" android:description="@string/r_school_id_d" />
+    <restriction android:key="student_id" android:restrictionType="string" android:title="@string/r_student_id_t" android:description="@string/r_student_id_d" />
+    <restriction android:key="homepage" android:restrictionType="string" android:title="@string/r_homepage_t" android:description="@string/r_homepage_d" android:defaultValue="https://www.google.com" />
+    <restriction android:key="search_url" android:restrictionType="string" android:title="@string/r_search_url_t" android:description="@string/r_search_url_d" android:defaultValue="https://www.google.com/search?q=%s" />
+    <restriction android:key="retention_days" android:restrictionType="integer" android:title="@string/r_retention_days_t" android:description="@string/r_retention_days_d" android:defaultValue="183" />
+    <restriction android:key="idle_threshold_sec" android:restrictionType="integer" android:title="@string/r_idle_threshold_sec_t" android:description="@string/r_idle_threshold_sec_d" android:defaultValue="60" />
+    <restriction android:key="log_full_url" android:restrictionType="bool" android:title="@string/r_log_full_url_t" android:description="@string/r_log_full_url_d" android:defaultValue="false" />
+    <restriction android:key="enforce_safe_search" android:restrictionType="bool" android:title="@string/r_enforce_safe_search_t" android:description="@string/r_enforce_safe_search_d" android:defaultValue="true" />
+    <restriction android:key="youtube_restrict" android:restrictionType="string" android:title="@string/r_youtube_restrict_t" android:description="@string/r_youtube_restrict_d" android:defaultValue="Moderate" />
+    <restriction android:key="allowlist_only" android:restrictionType="bool" android:title="@string/r_allowlist_only_t" android:description="@string/r_allowlist_only_d" android:defaultValue="false" />
+    <restriction android:key="allowed_hosts" android:restrictionType="string" android:title="@string/r_allowed_hosts_t" android:description="@string/r_allowed_hosts_d" />
+    <restriction android:key="always_allow_hosts" android:restrictionType="string" android:title="@string/r_always_allow_hosts_t" android:description="@string/r_always_allow_hosts_d" android:defaultValue="ed22.org" />
+    <restriction android:key="blocked_hosts" android:restrictionType="string" android:title="@string/r_blocked_hosts_t" android:description="@string/r_blocked_hosts_d" />
+    <restriction android:key="blocked_categories" android:restrictionType="string" android:title="@string/r_blocked_categories_t" android:description="@string/r_blocked_categories_d" />
+    <restriction android:key="category_overrides" android:restrictionType="string" android:title="@string/r_category_overrides_t" android:description="@string/r_category_overrides_d" />
+    <restriction android:key="block_downloads" android:restrictionType="bool" android:title="@string/r_block_downloads_t" android:description="@string/r_block_downloads_d" android:defaultValue="false" />
+    <restriction android:key="blocked_download_extensions" android:restrictionType="string" android:title="@string/r_blocked_download_extensions_t" android:description="@string/r_blocked_download_extensions_d" android:defaultValue="apk,xapk,apks,exe,msi,bat,cmd,scr,ps1,vbs,dmg,pkg" />
+    <restriction android:key="image_filter_enabled" android:restrictionType="bool" android:title="@string/r_image_filter_enabled_t" android:description="@string/r_image_filter_enabled_d" android:defaultValue="true" />
+    <restriction android:key="filter_blur_threshold" android:restrictionType="string" android:title="@string/r_filter_blur_threshold_t" android:description="@string/r_filter_blur_threshold_d" android:defaultValue="0.80" />
+    <restriction android:key="filter_report_threshold" android:restrictionType="string" android:title="@string/r_filter_report_threshold_t" android:description="@string/r_filter_report_threshold_d" android:defaultValue="0.50" />
+    <restriction android:key="filter_suggestive_threshold" android:restrictionType="string" android:title="@string/r_filter_suggestive_threshold_t" android:description="@string/r_filter_suggestive_threshold_d" android:defaultValue="0.85" />
+    <restriction android:key="filter_scan_interval_ms" android:restrictionType="integer" android:title="@string/r_filter_scan_interval_ms_t" android:description="@string/r_filter_scan_interval_ms_d" android:defaultValue="2500" />
+    <restriction android:key="allow_debugging" android:restrictionType="bool" android:title="@string/r_allow_debugging_t" android:description="@string/r_allow_debugging_d" android:defaultValue="false" />
+</restrictions>

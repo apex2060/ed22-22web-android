@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FFFFFF"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp">
+
+        <ImageButton android:id="@+id/back" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/back" android:src="@drawable/ic_back" />
+        <ImageButton android:id="@+id/forward" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/forward" android:src="@drawable/ic_forward" />
+        <ImageButton android:id="@+id/reload" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/reload" android:src="@drawable/ic_reload" />
+        <ImageButton android:id="@+id/home" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/home" android:src="@drawable/ic_home" />
+
+        <EditText
+            android:id="@+id/address"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/address_bg"
+            android:hint="@string/address_hint"
+            android:imeOptions="actionGo"
+            android:importantForAutofill="no"
+            android:inputType="textUri"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:selectAllOnFocus="true"
+            android:singleLine="true"
+            android:textSize="15sp" />
+
+        <ImageButton android:id="@+id/shield" style="@style/Widget.AppCompat.ActionButton" android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="@string/protected_label" android:src="@drawable/ic_shield" />
+    </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:max="100"
+        android:visibility="invisible" />
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <WebView
+            android:id="@+id/web"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <LinearLayout
+            android:id="@+id/cover"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#F6F8FB"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="32dp"
+            android:visibility="gone">
+
+            <ImageView android:layout_width="56dp" android:layout_height="56dp" android:importantForAccessibility="no" android:src="@drawable/ic_shield" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="@string/cover_title" android:textColor="#1D2433" android:textSize="20sp" android:textStyle="bold" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:gravity="center" android:text="@string/cover_body" android:textColor="#5B6577" android:textSize="15sp" />
+            <Button android:id="@+id/coverBack" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:text="@string/cover_back" />
+        </LinearLayout>
+    </FrameLayout>
+</LinearLayout>

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Page blocked</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f8fb; color: #1d2433; font-family: system-ui, sans-serif; padding: 20px; box-sizing: border-box; }
+    .card { max-width: 420px; padding: 28px; background: #fff; border: 1px solid #d6dce6; border-radius: 14px; text-align: center; }
+    .shield { width: 44px; height: 52px; margin: 0 auto 16px; background: #2456d6; clip-path: polygon(50% 0, 100% 18%, 100% 55%, 50% 100%, 0 55%, 0 18%); }
+    h1 { font-size: 20px; margin: 0 0 10px; }
+    p { color: #5b6577; line-height: 1.5; margin: 8px 0; }
+    code { display: inline-block; max-width: 100%; overflow-wrap: anywhere; background: #eef1f6; padding: 2px 8px; border-radius: 6px; color: #1d2433; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="shield" aria-hidden="true"></div>
+    <h1>This page isn't available at school</h1>
+    <p><code id="host"></code></p>
+    <p id="why">Your school's Ed22 settings don't allow this site.</p>
+    <p>If you need it for class, ask your teacher to request access.</p>
+  </div>
+  <script>
+    var q = new URLSearchParams(location.search), host = '';
+    try { host = new URL(q.get('u')).host || q.get('u'); } catch (e) { host = q.get('u') || ''; }
+    document.getElementById('host').textContent = host || 'Unknown address';
+    var r = q.get('r') || '';
+    var why = document.getElementById('why');
+    if (r === 'not_on_allowlist') why.textContent = 'Only sites approved by your school can be opened in 22Web.';
+    else if (r === 'scheme_not_allowed') why.textContent = "This type of link can't be opened in 22Web.";
+    else if (r.indexOf('blocked_category:') === 0) why.textContent = 'Sites in this category are turned off by your school.';
+  </script>
+</body>
+</html>

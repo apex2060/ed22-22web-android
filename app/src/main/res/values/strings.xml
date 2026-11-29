@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">22Web</string>
+    <string name="address_hint">Search or enter address</string>
+    <string name="my_time_title">Your time today</string>
+    <string name="protected_label">Ed22 Protected</string>
+    <string name="back">Back</string>
+    <string name="forward">Forward</string>
+    <string name="reload">Reload</string>
+    <string name="home">Home</string>
+    <string name="cover_title">This content was hidden</string>
+    <string name="cover_body">22Web found something on this page that isn\'t appropriate for school.</string>
+    <string name="cover_back">Go back</string>
+    <string name="download_blocked">Download blocked: %1$s</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="r_report_endpoint_t" formatted="false">Daily report endpoint</string>
+    <string name="r_report_endpoint_d" formatted="false">HTTPS URL that receives the daily summary</string>
+    <string name="r_filter_endpoint_t" formatted="false">Image filter endpoint</string>
+    <string name="r_filter_endpoint_d" formatted="false">HTTPS URL that receives image-filter flags (metadata only)</string>
+    <string name="r_device_token_t" formatted="false">Device token</string>
+    <string name="r_device_token_d" formatted="false">Per-device token sent as a Bearer token and used to sign reports</string>
+    <string name="r_device_id_t" formatted="false">Device ID</string>
+    <string name="r_device_id_d" formatted="false">Asset tag or device name</string>
+    <string name="r_school_id_t" formatted="false">School ID</string>
+    <string name="r_school_id_d" formatted="false">Ed22 school identifier</string>
+    <string name="r_student_id_t" formatted="false">Student ID</string>
+    <string name="r_student_id_d" formatted="false">Optional student identifier</string>
+    <string name="r_homepage_t" formatted="false">Homepage</string>
+    <string name="r_homepage_d" formatted="false">Start page</string>
+    <string name="r_search_url_t" formatted="false">Search URL</string>
+    <string name="r_search_url_d" formatted="false">Search template; %s is replaced by the query</string>
+    <string name="r_retention_days_t" formatted="false">Log retention (days)</string>
+    <string name="r_retention_days_d" formatted="false">Rolling retention of the on-device log</string>
+    <string name="r_idle_threshold_sec_t" formatted="false">Idle threshold (seconds)</string>
+    <string name="r_idle_threshold_sec_d" formatted="false">No touch for this long stops counting time unless audio plays</string>
+    <string name="r_log_full_url_t" formatted="false">Log full URLs</string>
+    <string name="r_log_full_url_d" formatted="false">Include query strings (search terms) in the log</string>
+    <string name="r_enforce_safe_search_t" formatted="false">Enforce SafeSearch</string>
+    <string name="r_enforce_safe_search_d" formatted="false">Force SafeSearch on Google, Bing, DuckDuckGo and Yahoo</string>
+    <string name="r_youtube_restrict_t" formatted="false">YouTube restricted mode</string>
+    <string name="r_youtube_restrict_d" formatted="false">Moderate, Strict, or off</string>
+    <string name="r_allowlist_only_t" formatted="false">Allowlist only</string>
+    <string name="r_allowlist_only_d" formatted="false">Only allow the hosts in Allowed hosts</string>
+    <string name="r_allowed_hosts_t" formatted="false">Allowed hosts</string>
+    <string name="r_allowed_hosts_d" formatted="false">Comma-separated domains</string>
+    <string name="r_always_allow_hosts_t" formatted="false">Always-allowed hosts</string>
+    <string name="r_always_allow_hosts_d" formatted="false">Comma-separated domains that are never blocked</string>
+    <string name="r_blocked_hosts_t" formatted="false">Blocked hosts</string>
+    <string name="r_blocked_hosts_d" formatted="false">Comma-separated domains (subdomains included)</string>
+    <string name="r_blocked_categories_t" formatted="false">Blocked categories</string>
+    <string name="r_blocked_categories_d" formatted="false">Comma-separated, e.g. games,social</string>
+    <string name="r_category_overrides_t" formatted="false">Category overrides</string>
+    <string name="r_category_overrides_d" formatted="false">Comma-separated domain=category pairs, e.g. youtube.com=education</string>
+    <string name="r_block_downloads_t" formatted="false">Block all downloads</string>
+    <string name="r_block_downloads_d" formatted="false">Block every download</string>
+    <string name="r_blocked_download_extensions_t" formatted="false">Blocked download types</string>
+    <string name="r_blocked_download_extensions_d" formatted="false">Comma-separated file extensions</string>
+    <string name="r_image_filter_enabled_t" formatted="false">On-device image filter</string>
+    <string name="r_image_filter_enabled_d" formatted="false">Check on-screen pictures with the on-device NSFW model</string>
+    <string name="r_filter_blur_threshold_t" formatted="false">Blur threshold</string>
+    <string name="r_filter_blur_threshold_d" formatted="false">Explicit score (0-1) at which a picture is blurred and reported</string>
+    <string name="r_filter_report_threshold_t" formatted="false">Report threshold</string>
+    <string name="r_filter_report_threshold_d" formatted="false">Explicit score (0-1) at which a picture is reported as questionable</string>
+    <string name="r_filter_suggestive_threshold_t" formatted="false">Suggestive threshold</string>
+    <string name="r_filter_suggestive_threshold_d" formatted="false">Suggestive score (0-1) at which a picture is reported</string>
+    <string name="r_filter_scan_interval_ms_t" formatted="false">Scan interval (ms)</string>
+    <string name="r_filter_scan_interval_ms_d" formatted="false">How often the screen is checked while browsing</string>
+    <string name="r_allow_debugging_t" formatted="false">Allow WebView debugging</string>
+    <string name="r_allow_debugging_d" formatted="false">For IT testing only</string>
+</resources>
