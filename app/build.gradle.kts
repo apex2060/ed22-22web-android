@@ -14,8 +14,9 @@ android {
         applicationId = "org.ed22.web22"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        // CI sets these (versionCode = workflow run number); local builds use 1 / "<base>.0-local".
+        versionCode = System.getenv("WEB22_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("WEB22_VERSION_NAME") ?: "${project.property("web22.versionBase")}.0-local"
     }
 
     signingConfigs {
