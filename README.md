@@ -102,6 +102,12 @@ The body looks like this:
 }
 ```
 
+`page.url` is the full page URL (query and fragment included). `image.src` is the real image URL, chosen in the injected
+`filter_scan.js`: `img` → `currentSrc`, then `src`; `video` → `currentSrc`, `src`, each `<source src>`, then `poster`; the
+whole-screen sample → the CSS `background-image: url()` under the middle of the screen. Only http(s) URLs count, so
+`blob:`/`data:` sources fall through to the next candidate; natively (`FilterUrls`) anything still missing becomes the page
+URL, and `null` only when even that isn't http(s). Never `data:` payloads or pixels. Both URLs are kept up to 2,048 characters.
+
 > The endpoint's authentication scheme and expected payload were not specified. This schema is a proposal. Adjust `ImageFilter.buildFilterCheck` and `FilterCheckWorker` to match the server.
 
 ### Why flagged images are not uploaded
