@@ -12,6 +12,7 @@ import android.webkit.WebView
 import java.util.concurrent.Executors
 import org.ed22.web22.core.ImageFilter
 import org.ed22.web22.core.Json
+import org.ed22.web22.core.FilterUrls
 import org.ed22.web22.core.Policy
 import org.ed22.web22.core.asMap
 import org.ed22.web22.core.asNum
@@ -86,7 +87,7 @@ class ImageGuard(
             val vw = info["vw"].asNum().takeIf { it > 0 } ?: bmp.width.toDouble()
             val scale = bmp.width / vw
             val bounds = Rect(0, 0, bmp.width, bmp.height)
-            val samples = mutableListOf(Sample("viewport", null, null, bounds))
+            val samples = mutableListOf(Sample("viewport", null, info["bg"] as? String, bounds)) // bg: CSS url() under the screen centre
             for (it in (info["items"] as? List<*>).orEmpty()) {
                 val m = it.asMap()
                 val r = Rect(
@@ -133,6 +134,8 @@ class ImageGuard(
         val category = app.categorizer.categorize(host)
         val pageUrl = Policy.sanitizeForLog(url, app.config.logFullUrl)
         val imgSrc = s.src?.takeIf { it.startsWith("http") }?.let { Policy.sanitizeForLog(it, false) }
+        val reportPage = FilterUrls.pageUrl(url) ?: pageUrl // full page URL for filterCheck
+        val reportSrc = FilterUrls.imageSrc(s.src, url)    // real image URL, else the page URL, else null
         val action = if (v.action == ImageFilter.Action.BLUR) "blurred" else "reported"
         val seq = app.log.append("filter_flag", mapOf(
             "url" to pageUrl, "host" to host, "category" to category, "kind" to s.kind, "src" to imgSrc,
@@ -140,7 +143,7 @@ class ImageGuard(
             "suggestive" to Math.round(v.suggestive * 1000) / 1000.0, "action" to action,
         ))
         val payload = ImageFilter.buildFilterCheck(
-            app.reportCfg, System.currentTimeMillis(), pageUrl, host, category, s.kind, imgSrc,
+            app.reportCfg, System.currentTimeMillis(), reportPage, host, category, s.kind, reportSrc,
             s.rect.width(), s.rect.height(), hash, v, NsfwClassifier.MODEL_NAME, seq,
         )
         FilterCheckWorker.enqueue(app, Json.encode(payload))

@@ -73,6 +73,24 @@ class Ed22Test {
         assertNull(Signing.device(ReportConfig("r", "f"))["installId"])
     }
 
+    @Test fun filterCheckUrlsAreRealAndFull() {
+        val page = "https://www.example.com/search?q=cats&safe=active#top"
+        assertEquals(page, FilterUrls.pageUrl(page))
+        assertEquals("https://cdn.example.com/a.jpg?w=800&sig=abc", FilterUrls.imageSrc("https://cdn.example.com/a.jpg?w=800&sig=abc", page))
+        assertEquals(page, FilterUrls.imageSrc("", page))                       // blob:/data: blanked by the scan -> page URL
+        assertEquals(page, FilterUrls.imageSrc("data:image/png;base64,AAAA", page))
+        assertEquals(page, FilterUrls.imageSrc("blob:https://www.example.com/1234", page))
+        assertEquals(page, FilterUrls.imageSrc(null, page))
+        assertNull(FilterUrls.imageSrc("data:image/png;base64,AAAA", "file:///android_asset/blocked.html"))
+        assertNull(FilterUrls.pageUrl("about:blank"))
+        val long = "https://ex.com/?" + "a".repeat(1990)                        // 2,006 chars: kept whole
+        assertEquals(long, FilterUrls.imageSrc(long, page))
+        assertEquals(2048, FilterUrls.pageUrl("https://ex.com/?" + "b".repeat(5000))!!.length)
+        val body = Json.encode(ImageFilter.buildFilterCheck(ReportConfig("r", "f"), 0L, FilterUrls.pageUrl(page)!!, "www.example.com", "other",
+            "img", FilterUrls.imageSrc("https://cdn.example.com/a.jpg?w=800", page), 100, 100, "00", ImageFilter.Verdict(ImageFilter.Action.REPORT, 0.6, 0.0, emptyMap()), "m", 1L))
+        assertTrue(body.contains("cats&safe=active#top")); assertTrue(body.contains("a.jpg?w=800")); assertFalse(body.contains("data:"))
+    }
+
     @Test fun kioskAckMapping() {
         assertTrue(HistorySync.Ack.of("ok").ok)
         assertTrue(HistorySync.Ack.of("queued").ok)
