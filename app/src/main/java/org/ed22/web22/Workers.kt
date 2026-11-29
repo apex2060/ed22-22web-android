@@ -48,7 +48,8 @@ class FilterCheckWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, pa
         return try {
             when (val code = Http.post(app.config.filterEndpoint, Signing.headers(app.reportCfg, body), body)) {
                 in 200..299 -> Result.success()
-                408, 429 -> Result.retry()
+                // 404/405/501: the endpoint isn't deployed yet; keep the event queued (WorkManager backoff, max ~5 h).
+                404, 405, 408, 429, 501 -> Result.retry()
                 in 400..499 -> { app.log.append("filter_check_rejected", mapOf("status" to code)); Result.failure() }
                 else -> Result.retry()
             }
