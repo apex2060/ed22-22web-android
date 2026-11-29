@@ -7,7 +7,7 @@
   <style>
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f8fb; color: #1d2433; font-family: system-ui, sans-serif; padding: 20px; box-sizing: border-box; }
     .card { max-width: 420px; padding: 28px; background: #fff; border: 1px solid #d6dce6; border-radius: 14px; text-align: center; }
-    .shield { width: 44px; height: 52px; margin: 0 auto 16px; background: #2456d6; clip-path: polygon(50% 0, 100% 18%, 100% 55%, 50% 100%, 0 55%, 0 18%); }
+    .logo { width: 72px; height: 72px; display: block; margin: 0 auto 16px; border-radius: 16px; }
     h1 { font-size: 20px; margin: 0 0 10px; }
     p { color: #5b6577; line-height: 1.5; margin: 8px 0; }
     code { display: inline-block; max-width: 100%; overflow-wrap: anywhere; background: #eef1f6; padding: 2px 8px; border-radius: 6px; color: #1d2433; }
@@ -15,7 +15,7 @@
 </head>
 <body>
   <div class="card">
-    <div class="shield" aria-hidden="true"></div>
+    <img class="logo" src="logo.png" alt="22 Web" />
     <h1>This page isn't available at school</h1>
     <p><code id="host"></code></p>
     <p id="why">Your school's Ed22 settings don't allow this site.</p>

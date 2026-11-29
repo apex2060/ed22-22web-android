@@ -72,7 +72,7 @@
             android:padding="32dp"
             android:visibility="gone">
 
-            <ImageView android:layout_width="56dp" android:layout_height="56dp" android:importantForAccessibility="no" android:src="@drawable/ic_shield" />
+            <ImageView android:layout_width="72dp" android:layout_height="72dp" android:importantForAccessibility="no" android:src="@mipmap/ic_launcher" />
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="@string/cover_title" android:textColor="#1D2433" android:textSize="20sp" android:textStyle="bold" />
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:gravity="center" android:text="@string/cover_body" android:textColor="#5B6577" android:textSize="15sp" />
             <Button android:id="@+id/coverBack" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:text="@string/cover_back" />
