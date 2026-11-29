@@ -6,7 +6,7 @@
 - **Secure log.** Every top-level page visit is written to an encrypted, hash-chained log that keeps a rolling 183 days. The app has no way to delete or edit entries, and any tampering is detected. The log key is wrapped by the **Android Keystore**.
 - **Daily summary.** Each completed day's summary (stats plus log) is sent to `https://us.ed22.org/project/me/cloud/security`. It uses the same schema as the desktop version, with `platform: "android"` and image-filter stats added.
 - **Moderation.** SafeSearch is enforced, YouTube Restricted Mode is applied, and IT can set blocklists, an allowlist-only mode, blocked categories and download rules (APKs are blocked by default).
-- **Transparency.** The green shield button shows students their own time today and a plain list of what is recorded.
+- **Transparency.** The "Your time today" panel (the green shield) is hidden from the toolbar for now (Ryan t648u); the code is kept.
 
 It also adds:
 
@@ -24,8 +24,9 @@ It also adds:
 - **`/me` (and anything under it) is blocked** on every ed22.org host and counted as a blocked visit.
 - **`headless=true`** is added once to ed22.org page URLs (Little Explorer convention; managed config `ed22_headless`, default on).
 - **Image-filter reports go through the kiosk too.** The filter-check/1 body is handed to the kiosk (`filterCheck {body}`), which POSTs it to `https://us.ed22.org/project/mobile/cloud/filterCheck` with its own Firebase ID token (`Authorization: Bearer`) and `X-Ed22-Device` (raw device id), setting `device.deviceId` to its device doc id. `device.studentId` is stamped by 22 Web when the image is seen (the kiosk only fills it if missing). `device.installId` is a random id made with each new log chain, so `(installId, logSeq)` stays unique if the log restarts. Kiosk result `ok` (2xx: stored, duplicate, full, or no active student) = done; `denied` (other 4xx) = dropped; anything else (401 after a token refresh, 429, 5xx, offline, no kiosk) = retried with WorkManager backoff. A managed `device_token` without a kiosk still posts directly, signed, with the same status handling.
-- **No Parent button.** Parents see history and stats in Ed22 (/me Activity); "Your time today" (shield) stays for the child.
-- **Address bar:** when focused it takes the whole toolbar and the other buttons hide; they come back on blur (Go, Back, or tapping the page).
+- **No Parent button.** Parents see history and stats in Ed22 (/me Activity).
+- **Toolbar:** Home, the address bar, and a top-right three-dot menu with Back and Forward (disabled when there is no page that way).
+- **Address bar:** when focused it takes the whole toolbar and the other buttons hide, and only Reload shows; they come back on blur (Go, Back, Reload, or tapping the page).
 - **Icon:** `branding/22web-logo.png` → `python3 tools/make_icons.py` (all mipmap densities, adaptive + round icon, in-app logo; `--ico out.ico` also makes the Windows icon).
 
 ## Building the APK
