@@ -55,7 +55,6 @@ class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val parent by lazy { ParentArea(this, app) { signedOutOrSwitched() } }
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     @Volatile private var lastTouch = SystemClock.elapsedRealtime()
     @Volatile private var foreground = false
@@ -63,8 +62,13 @@ class MainActivity : AppCompatActivity() {
     private var lastLogged: String? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
+    private var ticks = 0
     private val ticker = object : Runnable {
-        override fun run() { tracker.tick(); handler.postDelayed(this, 5_000) }
+        override fun run() {
+            tracker.tick()
+            if (++ticks % 12 == 0) refreshChild() // every minute: who is using the tablet (kiosk)
+            handler.postDelayed(this, 5_000)
+        }
     }
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -76,11 +80,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = application as Ed22App
-        if (!app.account.ready) {
-            // Nothing works until a parent signs in with Quick Connect and picks a child.
-            startActivity(Intent(this, LoginActivity::class.java))
-            finish(); return
-        }
+        // No sign-in: the Little Explorer kiosk says which child is using the tablet (see KioskLink).
         WebView.setWebContentsDebuggingEnabled(app.config.allowDebugging)
         setContentView(R.layout.activity_main)
 
@@ -101,17 +101,21 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.reload).setOnClickListener { web.reload() }
         findViewById<ImageButton>(R.id.home).setOnClickListener { load(app.config.homepage) }
         findViewById<ImageButton>(R.id.shield).setOnClickListener { showMyTime() }
-        findViewById<Button>(R.id.parent).setOnClickListener { parent.open() }
         findViewById<Button>(R.id.coverBack).setOnClickListener {
             guard?.hideCover()
             if (web.canGoBack()) web.goBack() else load(app.config.homepage)
+        }
+        // Focused address bar takes the whole toolbar; the buttons come back on blur.
+        val toolButtons = listOf(R.id.back, R.id.forward, R.id.reload, R.id.home, R.id.shield).map { findViewById<View>(it) }
+        address.setOnFocusChangeListener { _, focused ->
+            toolButtons.forEach { it.visibility = if (focused) View.GONE else View.VISIBLE }
+            if (!focused) updateAddress(currentUrl)
         }
         address.setOnEditorActionListener { _, actionId, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
             if (actionId == EditorInfo.IME_ACTION_GO || enter) {
                 navigate(address.text.toString())
-                address.clearFocus()
-                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0)
+                blurAddress()
                 true
             } else false
         }
@@ -139,8 +143,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        @SuppressLint("ClickableViewAccessibility")
+        web.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_DOWN && address.hasFocus()) blurAddress(); false }
+
         onBackPressedDispatcher.addCallback(this) {
-            if (cover.visibility == View.VISIBLE) { guard?.hideCover(); if (web.canGoBack()) web.goBack() }
+            if (address.hasFocus()) blurAddress()
+            else if (cover.visibility == View.VISIBLE) { guard?.hideCover(); if (web.canGoBack()) web.goBack() }
             else if (web.canGoBack()) web.goBack()
             else moveTaskToBack(true)
         }
@@ -240,6 +248,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun blurAddress() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0)
+        address.clearFocus()
+    }
+
     // ---------------- navigation ----------------
 
     private fun navigate(input: String) = load(Policy.normalizeInput(input, app.config.homepage, app.config.searchUrl))
@@ -274,13 +287,13 @@ class MainActivity : AppCompatActivity() {
     // ---------------- Ed22 sign-in on ed22.org pages ----------------
 
     /**
-     * Signs ed22.org pages in as the same parent with the explorerAuth custom token (the handoff /mobile uses
-     * for the kiosk) via the page's own firebase.auth().signInWithCustomToken. The token is never logged.
+     * Signs ed22.org pages in with the explorerAuth custom token the Little Explorer kiosk gives 22 Web over
+     * [KioskLink] (the same account the kiosk is signed in as), via the page's own
+     * firebase.auth().signInWithCustomToken. No kiosk or not signed in = no auto sign-in. Never logged.
      */
     private fun injectSiteAuth(url: String) {
         io.execute {
-            val token = try { app.account.explorerToken() } catch (e: Exception) { null } ?: return@execute
-            val uid = app.account.saved?.uid.orEmpty()
+            val (token, uid) = try { KioskLink.siteToken(this) } catch (e: Exception) { null } ?: return@execute
             val q = { v: String -> org.ed22.web22.core.Json.encode(v) }
             val js = """(function(){var T=${q(token)},U=${q(uid)};function go(){var f=window.firebase;if(!f||typeof f.auth!=='function')return false;
                 var a=f.auth(),c=a.currentUser;if(c&&c.uid===U)return true;var s=function(){a.signInWithCustomToken(T).catch(function(){})};
@@ -290,13 +303,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun signedOutOrSwitched() {
-        tracker.flush()
-        CookieManager.getInstance().removeAllCookies(null)
-        web.clearCache(true)
-        android.webkit.WebStorage.getInstance().deleteAllData()
-        startActivity(Intent(this, LoginActivity::class.java))
-        finish()
+    private fun refreshChild() {
+        io.execute { try { app.refreshChild() } catch (e: Exception) { } }
     }
 
     // ---------------- "My time" transparency panel ----------------
@@ -325,13 +333,6 @@ class MainActivity : AppCompatActivity() {
             sb.append("\nTop sites\n")
             top.forEach { sb.append("• ${it["host"]} · ${fmt(it["seconds"].asNum())}\n") }
         }
-        sb.append("\nWhat 22Web records\n")
-        sb.append("• Addresses of pages you open").append(if (app.config.logFullUrl) " (full address)" else " (without search terms)").append(".\n")
-        sb.append("• Active time in each category, only while 22Web is open and in use.\n")
-        sb.append("• Blocked pages and downloads.\n")
-        if (app.imageFilterActive) sb.append("• Pictures on screen are checked on this device. Explicit ones are blurred, and Ed22 is told a picture was flagged (the address and scores, not the picture itself).\n")
-        sb.append("• Records are kept ${app.config.retentionDays} days and can't be erased from this device. A daily summary is sent to Ed22.\n")
-        sb.append("• Not recorded: what you type into pages, passwords, or messages.")
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.my_time_title)
             .setMessage(sb.toString())
@@ -360,6 +361,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         app.refreshConfig()
         foreground = true
+        refreshChild()
         lastTouch = SystemClock.elapsedRealtime()
         tracker.resetClock()
         handler.removeCallbacks(ticker)
@@ -385,7 +387,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        if (!::web.isInitialized) { super.onDestroy(); return } // went straight to sign-in
         io.shutdownNow()
         guard?.shutdown()
         if (isFinishing) app.log.append("app_stop", emptyMap())

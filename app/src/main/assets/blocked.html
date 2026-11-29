@@ -27,8 +27,8 @@
     document.getElementById('host').textContent = host || 'Unknown address';
     var r = q.get('r') || '';
     var why = document.getElementById('why');
-    if (r === 'not_on_allowlist') why.textContent = 'Only sites approved by your school can be opened in 22Web.';
-    else if (r === 'scheme_not_allowed') why.textContent = "This type of link can't be opened in 22Web.";
+    if (r === 'not_on_allowlist') why.textContent = 'Only sites approved by your school can be opened in 22 Web.';
+    else if (r === 'scheme_not_allowed') why.textContent = "This type of link can't be opened in 22 Web.";
     else if (r.indexOf('blocked_category:') === 0) why.textContent = 'Sites in this category are turned off by your school.';
   </script>
 </body>

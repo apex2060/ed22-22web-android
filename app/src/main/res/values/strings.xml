@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">22Web</string>
+    <string name="app_name">22 Web</string>
     <string name="address_hint">Search or enter address</string>
     <string name="my_time_title">Your time today</string>
     <string name="protected_label">Ed22 Protected</string>
@@ -9,7 +9,7 @@
     <string name="reload">Reload</string>
     <string name="home">Home</string>
     <string name="cover_title">This content was hidden</string>
-    <string name="cover_body">22Web found something on this page that isn\'t appropriate for school.</string>
+    <string name="cover_body">22 Web found something on this page that isn\'t appropriate for school.</string>
     <string name="cover_back">Go back</string>
     <string name="download_blocked">Download blocked: %1$s</string>
     <string name="download_started">Downloading %1$s</string>
@@ -69,5 +69,4 @@
     <string name="r_allow_debugging_d" formatted="false">For IT testing only</string>
     <string name="r_ed22_headless_t" formatted="false">Hide the Ed22 site toolbar</string>
     <string name="r_ed22_headless_d" formatted="false">Adds headless=true to ed22.org pages, like Little Explorer</string>
-    <string name="parent">Parent</string>
 </resources>

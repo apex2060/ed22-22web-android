@@ -6,31 +6,46 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /**
- * Uploads each child's 22Web history + stats to that child's Ed22 record, signed in as the parent
- * (same path and shape as 22Web desktop 1.1.2, the activity collection /me's Activity tab reads):
+ * Hands each child's 22 Web history + stats to the Little Explorer kiosk (org.ed22.kiosk), which is
+ * signed in to Ed22 and writes it to that child's record (same path and shape as 22Web desktop 1.1.2,
+ * the activity collection /me's Activity tab reads):
  *
  *   students/{studentId}/team/portfolio/activity/22web:browse:YYYY-MM-DD
- *   { v:1, studentId, kind:'progress', source:{addon:'22web', ref:{deviceId}}, title:'Browsing in 22Web',
+ *   { v:1, studentId, kind:'progress', source:{addon:'22web', ref:{deviceId}}, title:'Browsing in 22 Web',
  *     summary, metrics:{minutes, pages, count}, at, by, byRole:'system', href:'', dedupeKey,
  *     web:{date, deviceId, platform:'android', activeSeconds, pageViews, blocked,
  *          sites:[{host, category, minutes, visits}], visits:[{at, url, title, host, kind}]} }
  *
- * One document per child per local day, upserted. The local SecureLog is the source and is never
- * changed. Days are rebuilt from the log on every flush and only re-sent when their content changed;
- * failures stay queued (state file) and are retried; PERMISSION_DENIED is recorded and not retried.
+ * One document per child per local day. The local SecureLog is the source and is never changed. Days are
+ * rebuilt from the log on every flush and only re-sent when their content changed; a day stays queued
+ * (state file) until the kiosk acknowledges it; a refusal (denied) is recorded and not retried.
+ * `by` is left empty: the kiosk fills in its signed-in account.
  * Maps never use a `seconds` field (Fire.clean on /me would turn those maps into Dates).
  */
 class HistorySync(
     private val log: SecureLog,
     private val stateFile: File,
-    private val upsert: (token: String, path: String, doc: Map<String, Any?>) -> Ed22Client.Upsert,
-    private val getToken: () -> String,
+    /** Hands one day to the kiosk. */
+    private val send: (studentId: String, date: String, doc: Map<String, Any?>) -> Ack,
+    /** True when the kiosk is installed, verified and signed in (else everything stays queued). */
+    private val available: () -> Boolean,
     private val deviceId: String,
-    private val getUid: () -> String,
     private val lookbackDays: Int = 14,
     private val now: () -> Long = { System.currentTimeMillis() },
     private val zone: ZoneId = ZoneId.systemDefault(),
 ) {
+    /** The kiosk's answer for one day. ok = accepted (written, or queued in the kiosk's Firestore cache). */
+    data class Ack(val ok: Boolean, val denied: Boolean = false, val reason: String = "") {
+        companion object {
+            /** Maps the kiosk's `result` string: ok / queued -> accepted, denied -> not retried, anything else -> retry. */
+            fun of(result: String?, reason: String? = null): Ack = when (result) {
+                "ok", "queued" -> Ack(true, reason = result)
+                "denied" -> Ack(false, true, reason ?: "denied")
+                else -> Ack(false, false, reason ?: result ?: "no_answer")
+            }
+        }
+    }
+
     data class Result(val uploaded: Int, val failed: Int, val denied: Int, val queued: Int, val offline: Boolean = false)
 
     companion object {
@@ -39,11 +54,13 @@ class HistorySync(
         const val MAX_SITES = 50
         const val MAX_ATTEMPTS = 20
         fun docId(date: String) = "22web:browse:$date"
+        /** The day as JSON for the kiosk (`at` as an ISO-8601 string; the kiosk turns it back into a timestamp). */
+        fun toWire(doc: Map<String, Any?>): String = Json.encode(doc.mapValues { (k, v) -> if (k == "at" && v is Instant) v.toString() else v })
         fun path(studentId: String, date: String) = "students/$studentId/team/portfolio/activity/${docId(date)}"
         fun minutes(sec: Double) = when { sec <= 0 -> 0L; sec < 60 -> 1L; else -> Math.round(sec / 60) }
 
         /** The activity-v1 document for one student and day, or null when there was no activity. */
-        fun buildDay(entries: List<SecureLog.Entry>, studentId: String, date: String, deviceId: String, uid: String, zone: ZoneId): Map<String, Any?>? {
+        fun buildDay(entries: List<SecureLog.Entry>, studentId: String, date: String, deviceId: String, zone: ZoneId): Map<String, Any?>? {
             val mine = entries.filter { it.data["studentId"] == studentId }
             val visits = mine.filter { it.type == "visit" }.sortedByDescending { it.ts }
             val blocked = mine.count { it.type == "blocked" }
@@ -70,9 +87,9 @@ class HistorySync(
             return linkedMapOf(
                 "v" to 1L, "studentId" to studentId, "kind" to "progress",
                 "source" to mapOf("addon" to ADDON, "ref" to mapOf("deviceId" to dev)),
-                "title" to "Browsing in 22Web", "summary" to summary,
+                "title" to "Browsing in 22 Web", "summary" to summary,
                 "metrics" to mapOf("minutes" to mins, "pages" to pages.toLong(), "count" to pages.toLong()),
-                "at" to lastAt, "by" to uid, "byRole" to "system", "href" to "", "dedupeKey" to docId(date),
+                "at" to lastAt, "by" to "", "byRole" to "system", "href" to "", "dedupeKey" to docId(date),
                 "web" to linkedMapOf(
                     "date" to date, "deviceId" to dev, "platform" to "android",
                     "activeSeconds" to Math.round(active), "pageViews" to pages.toLong(), "blocked" to blocked.toLong(),
@@ -106,7 +123,7 @@ class HistorySync(
             val entries = log.readSegment(date)
             val students = entries.mapNotNull { (it.data["studentId"] as? String)?.takeIf { s -> s.isNotEmpty() } }.toSortedSet()
             for (sid in students) {
-                val doc = buildDay(entries, sid, date, deviceId, getUid(), zone) ?: continue
+                val doc = buildDay(entries, sid, date, deviceId, zone) ?: continue
                 val hash = Signing.sha256(Json.encode(doc["web"]) + doc["summary"])
                 val st = state["$sid|$date"]
                 if (st != null && (st["denied"] == true || (st["ok"] == true && st["hash"] == hash))) continue
@@ -121,14 +138,14 @@ class HistorySync(
     fun flush(): Result {
         val todo = pending()
         if (todo.isEmpty()) return Result(0, 0, 0, 0)
-        val token = try { getToken() } catch (e: Exception) { return Result(0, 0, 0, todo.size, offline = true) }
+        if (!(try { available() } catch (e: Exception) { false })) return Result(0, 0, 0, todo.size, offline = true)
         val state = loadState()
         var up = 0; var failed = 0; var denied = 0
         for ((key, hash, doc) in todo) {
             val (sid, date) = key.split('|')
             val prev = state[key]
             val attempts = if (prev?.get("hash") == hash) prev["attempts"].asNum().toLong() + 1 else 1L
-            val r = try { upsert(token, path(sid, date), doc) } catch (e: Exception) { Ed22Client.Upsert(false, 0, false, "network") }
+            val r = try { send(sid, date, doc) } catch (e: Exception) { Ack(false, false, "ipc") }
             state[key] = mutableMapOf("hash" to hash, "ok" to r.ok, "denied" to r.denied, "attempts" to attempts, "reason" to r.reason, "at" to now())
             when { r.ok -> up++; r.denied -> denied++; else -> failed++ }
         }

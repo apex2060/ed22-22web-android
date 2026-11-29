@@ -28,8 +28,6 @@ class Ed22App : Application() {
         private set
     lateinit var reporter: Reporter
         private set
-    lateinit var account: Account
-        private set
     lateinit var historySync: org.ed22.web22.core.HistorySync
         private set
     val filterLimiter = FilterRateLimiter(maxPerHour = 30)
@@ -55,43 +53,47 @@ class Ed22App : Application() {
         if (keyLost) log.append("tamper_detected", mapOf("events" to listOf(mapOf("reason" to "key_lost")), "count" to 1))
         log.append("app_start", mapOf("version" to BuildConfig.VERSION_NAME, "sdk" to Build.VERSION.SDK_INT, "model" to Build.MODEL))
 
-        account = Account(this, config.deviceId)
         historySync = org.ed22.web22.core.HistorySync(
             log = log, stateFile = File(noBackupFilesDir, "ed22-history-sync.json"),
-            upsert = { t, p, d -> account.client.upsertDoc(t, p, d) },
-            getToken = { account.idToken() }, deviceId = account.deviceId, getUid = { account.saved?.uid.orEmpty() },
+            send = { sid, date, doc -> KioskLink.putDay(this, sid, date, doc) },
+            available = { KioskLink.refresh(this).signedIn }, deviceId = deviceId,
         )
         buildReporter()
         scheduleReports()
         HistorySyncWorker.schedule(this)
     }
 
-    /** The chosen child (empty until a parent signs in and picks one). */
-    val studentId: String get() = account.saved?.studentId.orEmpty()
+    /** Install id used in activity docs (managed device_id wins). */
+    val deviceId: String by lazy {
+        config.deviceId.ifEmpty {
+            val f = File(noBackupFilesDir, "ed22-device-id")
+            f.takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: ("22web-" + java.util.UUID.randomUUID().toString().replace("-", "").take(20)).also { f.writeText(it) }
+        }
+    }
+
+    /** The child using the tablet, from the Little Explorer kiosk (managed student_id when there is no kiosk). */
+    val studentId: String get() = KioskLink.last.studentId.ifEmpty { config.studentId }
 
     private fun buildReporter() {
         reportCfg = ReportConfig(
             reportEndpoint = config.reportEndpoint, filterEndpoint = config.filterEndpoint,
-            deviceToken = config.deviceToken, deviceId = config.deviceId.ifEmpty { account.deviceId }, schoolId = config.schoolId,
-            studentId = config.studentId.ifEmpty { studentId }, appVersion = BuildConfig.VERSION_NAME, platform = "android",
+            deviceToken = config.deviceToken, deviceId = deviceId, schoolId = config.schoolId,
+            studentId = studentId, appVersion = BuildConfig.VERSION_NAME, platform = "android",
             keyProtection = LogKey.PROTECTION,
         )
         reporter = Reporter(log, reportCfg, Http::post, extraIntegrity = { mapOf("imageFilterActive" to imageFilterActive) })
     }
 
-    fun onSignedIn() { log.append("parent_sign_in", mapOf("uidLength" to account.saved?.uid.orEmpty().length)) }
-
-    fun onChildChosen() {
-        log.append("child_selected", mapOf("studentId" to studentId))
-        buildReporter()
-        HistorySyncWorker.kick(this)
-    }
-
-    fun onSignedOut() {
-        HistorySyncWorker.kick(this) // anything already logged is still uploaded if the token works; else it stays queued
-        account.signOut()
-        log.append("parent_sign_out", emptyMap())
-        buildReporter()
+    /** Re-asks the kiosk who is using the tablet (off the main thread); a new child is logged and uploads are kicked. */
+    fun refreshChild() {
+        val before = studentId
+        val s = KioskLink.refresh(this)
+        if (studentId != before) {
+            log.append("child_selected", mapOf("studentId" to studentId, "from" to "kiosk", "kiosk" to s.linked))
+            buildReporter()
+            HistorySyncWorker.kick(this)
+        }
     }
 
     /** Re-reads managed configuration (policy changes apply without a restart). */

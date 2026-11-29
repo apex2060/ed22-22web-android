@@ -4,6 +4,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- The Little Explorer kiosk: who is using the tablet, history hand-off, ed22.org sign-in token (KioskLink). -->
+    <queries>
+        <package android:name="org.ed22.kiosk" />
+    </queries>
+
     <application
         android:name=".Ed22App"
         android:allowBackup="false"
@@ -30,7 +35,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Lets IT set 22Web as the default browser. -->
+            <!-- Lets IT set 22 Web as the default browser. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -43,10 +48,5 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".LoginActivity"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

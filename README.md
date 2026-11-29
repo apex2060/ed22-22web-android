@@ -1,4 +1,4 @@
-# 22Web for Android
+# 22 Web for Android
 
 22Web for Android is the Android version of Ed22's moderated school browser. It's a native Kotlin app built on Android System WebView, which is the same Chromium engine Chrome uses. It works like 22Web for desktop:
 
@@ -14,15 +14,18 @@ It also adds:
 
 ---
 
-## Ed22 sign-in, child, history (1.1, same as 22Web desktop 1.1.2)
+## No sign-in: the Little Explorer kiosk is the account (1.2)
 
-- **Sign in first.** On launch (and after sign-out) 22Web shows only a **Quick Connect** screen, then **Who is using 22Web?**. Nothing can be browsed until both are done. `POST /project/admin/cloud/quickConnect {action:'redeem', code}` returns a Firebase custom token, exchanged for a session (Identity Toolkit REST, project `homeschool-express`). Children are `students` where `team.<uid>.roles` array-contains `Parent` (what /me and /mobile list; the uid is backtick-quoted in the field path). The refresh token and chosen `studentId` are stored encrypted with an Android Keystore key (`ed22-session.bin`, no backup).
-- **Home is always `https://us.ed22.org/browser`** (Home button, start page, cover "Go back"). A managed config cannot change it; `ed22.org` is always allowed.
-- **ed22.org pages are signed in as the same parent** using `/project/mobile/cloud/explorerAuth` (`{jwt, deviceId}` → `{token}`, the /mobile kiosk handoff) and the page's own `firebase.auth().signInWithCustomToken`. Tokens are never logged.
+- **Opens straight to `https://us.ed22.org/browser`.** No Quick Connect, no child picker, no parent PIN, no intro screen. Home is always `/browser` (Home button, start page, cover "Go back"); a managed config cannot change it; `ed22.org` is always allowed.
+- **The kiosk says who the child is.** 22 Web asks the Little Explorer kiosk (`org.ed22.kiosk`) on start, on resume and every minute (`KioskLink`, ContentProvider `content://org.ed22.kiosk.web22`, method `status` → `{signedIn, studentId}`). Every visit/time/blocked log entry carries that `studentId` (studentId only, never childId). No kiosk = entries have no student and stay local only (managed `student_id` is the fallback).
+- **History goes through the kiosk.** Each child's day (activity v1, `students/{studentId}/team/portfolio/activity/22web:browse:YYYY-MM-DD`, `source.addon: '22web'`, `web.platform: 'android'`, title "Browsing in 22 Web") is handed to the kiosk with `putDay {studentId, date, doc}` every 15 minutes and when 22 Web goes to the background; the kiosk writes it as its signed-in account and fills in `by`. A day stays queued until the kiosk answers `ok`/`queued`; `denied` is recorded and not retried; unchanged days are not re-sent. The local SecureLog is the source and is never changed.
+- **Both sides check each other.** 22 Web only talks to the provider if it belongs to `org.ed22.kiosk` signed with the Little Explorer release certificate (`20b1728d…c549`); the kiosk only answers `org.ed22.web22` signed with the 22 Web certificate (`a6062fd8…a93e`).
+- **ed22.org pages are signed in as the kiosk's account** with an explorerAuth custom token the kiosk mints for 22 Web (`siteToken`; cached 50 minutes, never logged) via the page's own `firebase.auth().signInWithCustomToken`. No kiosk or kiosk signed out = no auto sign-in.
 - **`/me` (and anything under it) is blocked** on every ed22.org host and counted as a blocked visit.
 - **`headless=true`** is added once to ed22.org page URLs (Little Explorer convention; managed config `ed22_headless`, default on).
-- **Full URL history and stats per child.** Every visit/time/blocked log entry carries the `studentId`; `log_full_url` now defaults to **true**. Each child's days are uploaded to `students/{studentId}/team/portfolio/activity/22web:browse:YYYY-MM-DD` (activity v1, `source.addon: '22web'`, `web.platform: 'android'`) every 15 minutes and when the app goes to the background. Unchanged days are not re-sent, failures stay queued, PERMISSION_DENIED is recorded and not retried. The local SecureLog is the source and is never changed.
-- **Parent button** → the parent PIN Ed22 already uses (`profile/<uid>.pin`, read fresh, never stored or logged; 5 wrong → 1-minute lock) → "Signed in as <email>", History (14 days), Stats (7 days), Switch child, Sign out.
+- **No Parent button.** Parents see history and stats in Ed22 (/me Activity); "Your time today" (shield) stays for the child.
+- **Address bar:** when focused it takes the whole toolbar and the other buttons hide; they come back on blur (Go, Back, or tapping the page).
+- **Icon:** `branding/22web-logo.png` → `python3 tools/make_icons.py` (all mipmap densities, adaptive + round icon, in-app logo; `--ico out.ico` also makes the Windows icon).
 
 ## Building the APK
 
@@ -132,13 +135,10 @@ app/src/main/java/org/ed22/web22/
     Reporter.kt         daily summary + upload
     ImageFilter.kt      filter thresholds, dHash, filterCheck payload, rate limiter
     Json.kt             dependency-free JSON
-    Ed22Client.kt       Quick Connect, Firebase REST, children, PIN, explorerAuth, Firestore upsert
-    HistorySync.kt      per-child activity docs + upload queue
+    HistorySync.kt      per-child activity docs + hand-off queue (until the kiosk acknowledges)
   Ed22App.kt            app startup, log/key setup, report scheduling
   MainActivity.kt       the browser
-  LoginActivity.kt      Quick Connect + child picker
-  ParentArea.kt         PIN-gated history, stats, switch child, sign out
-  Account.kt            encrypted session, token refresh, explorerAuth cache
+  KioskLink.kt          verified IPC with the Little Explorer kiosk (child, history hand-off, site token)
   ImageGuard.kt         on-screen capture → classify → blur/cover/report
   NsfwClassifier.kt     TensorFlow Lite wrapper
   LogKey.kt             Android Keystore-wrapped log key
@@ -159,8 +159,8 @@ The log has the same guarantees and limits as the desktop version:
 
 ## Status
 
-- **Tested:** 21 JVM unit tests (the original 14 + 7 for Quick Connect/children/PIN parsing, /me blocking, headless, and history upload/dedupe/denied/offline). The app compiles and the release APK builds and signs locally and in GitHub Actions; the pinned model loads in TFLite with the expected shapes.
-- **Not tested on a real device:** a live Quick Connect sign-in, the PIN check, explorerAuth auto-login and the Firestore history upload against the real Ed22 backend; the image filter on real pages.
+- **Tested:** 18 JVM unit tests (the original 14 + /me blocking/headless, history build/dedupe/denied, the kiosk hand-off queue and ack mapping). The app compiles and the release APK builds and signs in GitHub Actions; the pinned model loads in TFLite with the expected shapes.
+- **Not tested on a real device:** the kiosk link (needs the kiosk build with `Web22Provider`), explorerAuth auto-login and the Firestore write through the kiosk; the image filter on real pages.
 - **Server endpoints** `project/me/cloud/security` and `mobile/filterCheck` do not exist yet. Calls fail and stay queued (daily reports retry for 14 days; filterCheck uses WorkManager retry/backoff). The payload formats below are proposals.
 
 Not included yet: multiple tabs, bookmarks, and an Ed22-hosted category list.
