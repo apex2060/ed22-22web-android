@@ -31,8 +31,11 @@ data class AppConfig(
     val thresholds: ImageFilter.Thresholds,
     val scanIntervalMs: Long,
     val allowDebugging: Boolean,
+    val ed22Headless: Boolean,
 ) {
     companion object {
+        const val HOME = "https://us.ed22.org/browser"
+
         fun load(ctx: Context): AppConfig {
             val b: Bundle = try {
                 ctx.getSystemService(RestrictionsManager::class.java)?.applicationRestrictions ?: Bundle()
@@ -56,18 +59,18 @@ data class AppConfig(
                 deviceId = str("device_id", ""),
                 schoolId = str("school_id", ""),
                 studentId = str("student_id", ""),
-                homepage = str("homepage", "https://www.google.com"),
+                homepage = HOME, // fixed: a managed config cannot change it (same as 22Web desktop)
                 searchUrl = str("search_url", "https://www.google.com/search?q=%s"),
                 retentionDays = int("retention_days", 183).coerceAtLeast(1),
                 idleThresholdSec = int("idle_threshold_sec", 60).coerceAtLeast(5),
-                logFullUrl = bool("log_full_url", false),
+                logFullUrl = bool("log_full_url", true), // full URL history (Ryan, 22Web 1.1)
                 enforceSafeSearch = bool("enforce_safe_search", true),
                 youtubeRestrict = str("youtube_restrict", "Moderate").let { if (it.equals("off", true)) "" else it },
                 categoryOverrides = overrides,
                 policy = PolicyConfig(
                     allowlistOnly = bool("allowlist_only", false),
                     allowedHosts = list("allowed_hosts"),
-                    alwaysAllowHosts = list("always_allow_hosts", listOf("ed22.org")),
+                    alwaysAllowHosts = (list("always_allow_hosts", listOf("ed22.org")) + "ed22.org").distinct(),
                     blockedHosts = list("blocked_hosts"),
                     blockedCategories = list("blocked_categories"),
                     blockDownloads = bool("block_downloads", false),
@@ -81,6 +84,7 @@ data class AppConfig(
                 ),
                 scanIntervalMs = int("filter_scan_interval_ms", 2500).coerceIn(1000, 30000).toLong(),
                 allowDebugging = bool("allow_debugging", false),
+                ed22Headless = bool("ed22_headless", true),
             )
         }
     }

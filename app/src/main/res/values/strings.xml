@@ -67,4 +67,7 @@
     <string name="r_filter_scan_interval_ms_d" formatted="false">How often the screen is checked while browsing</string>
     <string name="r_allow_debugging_t" formatted="false">Allow WebView debugging</string>
     <string name="r_allow_debugging_d" formatted="false">For IT testing only</string>
+    <string name="r_ed22_headless_t" formatted="false">Hide the Ed22 site toolbar</string>
+    <string name="r_ed22_headless_d" formatted="false">Adds headless=true to ed22.org pages, like Little Explorer</string>
+    <string name="parent">Parent</string>
 </resources>

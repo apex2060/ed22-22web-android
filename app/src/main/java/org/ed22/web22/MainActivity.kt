@@ -54,6 +54,8 @@ class MainActivity : AppCompatActivity() {
     private var guard: ImageGuard? = null
 
     private val handler = Handler(Looper.getMainLooper())
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val parent by lazy { ParentArea(this, app) { signedOutOrSwitched() } }
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     @Volatile private var lastTouch = SystemClock.elapsedRealtime()
     @Volatile private var foreground = false
@@ -74,6 +76,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = application as Ed22App
+        if (!app.account.ready) {
+            // Nothing works until a parent signs in with Quick Connect and picks a child.
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish(); return
+        }
         WebView.setWebContentsDebuggingEnabled(app.config.allowDebugging)
         setContentView(R.layout.activity_main)
 
@@ -94,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.reload).setOnClickListener { web.reload() }
         findViewById<ImageButton>(R.id.home).setOnClickListener { load(app.config.homepage) }
         findViewById<ImageButton>(R.id.shield).setOnClickListener { showMyTime() }
+        findViewById<Button>(R.id.parent).setOnClickListener { parent.open() }
         findViewById<Button>(R.id.coverBack).setOnClickListener {
             guard?.hideCover()
             if (web.canGoBack()) web.goBack() else load(app.config.homepage)
@@ -112,6 +120,7 @@ class MainActivity : AppCompatActivity() {
 
         tracker = Tracker(
             log = app.log, categorizer = app.categorizer, idleThresholdSec = app.config.idleThresholdSec,
+            extra = { mapOf("studentId" to app.studentId) },
             getActive = {
                 val url = currentUrl
                 if (!url.startsWith("http")) null
@@ -165,6 +174,7 @@ class MainActivity : AppCompatActivity() {
                 val url = request.url.toString()
                 Policy.blockReason(url, app.config.policy, app.categorizer)?.let { onBlocked(url, it); return true }
                 if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { view.loadUrl(it); return true }
+                if (app.config.ed22Headless && request.method == "GET") Policy.withHeadless(url).takeIf { it != url }?.let { view.loadUrl(it); return true }
                 if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url) && request.method == "GET" && !request.isRedirect) {
                     view.loadUrl(url, mapOf("YouTube-Restrict" to app.config.youtubeRestrict)); return true
                 }
@@ -186,7 +196,10 @@ class MainActivity : AppCompatActivity() {
                 updateAddress(url)
             }
 
-            override fun onPageFinished(view: WebView, url: String?) { guard?.scanSoon() }
+            override fun onPageFinished(view: WebView, url: String?) {
+                guard?.scanSoon()
+                if (url != null && Policy.isEd22Page(url)) injectSiteAuth(url)
+            }
 
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                 recreate(); return true
@@ -235,12 +248,13 @@ class MainActivity : AppCompatActivity() {
         var url = target
         Policy.blockReason(url, app.config.policy, app.categorizer)?.let { onBlocked(url, it); return }
         if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { url = it }
+        if (app.config.ed22Headless) url = Policy.withHeadless(url)
         if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url)) web.loadUrl(url, mapOf("YouTube-Restrict" to app.config.youtubeRestrict))
         else web.loadUrl(url)
     }
 
     private fun onBlocked(url: String, reason: String) {
-        app.log.append("blocked", mapOf("url" to Policy.sanitizeForLog(url, app.config.logFullUrl), "host" to Policy.hostOf(url), "reason" to reason))
+        app.log.append("blocked", mapOf("url" to Policy.sanitizeForLog(url, app.config.logFullUrl), "host" to Policy.hostOf(url), "reason" to reason, "studentId" to app.studentId))
         web.loadUrl("${Policy.ASSET_PREFIX}blocked.html?u=${URLEncoder.encode(url, "UTF-8")}&r=${URLEncoder.encode(reason, "UTF-8")}")
     }
 
@@ -250,11 +264,39 @@ class MainActivity : AppCompatActivity() {
         if (clean == lastLogged) return
         lastLogged = clean
         val host = Policy.hostOf(url)
-        app.log.append("visit", mapOf("url" to clean, "host" to host, "category" to app.categorizer.categorize(host)))
+        app.log.append("visit", mapOf("url" to clean, "host" to host, "category" to app.categorizer.categorize(host), "studentId" to app.studentId))
     }
 
     private fun updateAddress(url: String) {
         if (!address.hasFocus()) address.setText(if (url.startsWith(Policy.ASSET_PREFIX)) "" else url)
+    }
+
+    // ---------------- Ed22 sign-in on ed22.org pages ----------------
+
+    /**
+     * Signs ed22.org pages in as the same parent with the explorerAuth custom token (the handoff /mobile uses
+     * for the kiosk) via the page's own firebase.auth().signInWithCustomToken. The token is never logged.
+     */
+    private fun injectSiteAuth(url: String) {
+        io.execute {
+            val token = try { app.account.explorerToken() } catch (e: Exception) { null } ?: return@execute
+            val uid = app.account.saved?.uid.orEmpty()
+            val q = { v: String -> org.ed22.web22.core.Json.encode(v) }
+            val js = """(function(){var T=${q(token)},U=${q(uid)};function go(){var f=window.firebase;if(!f||typeof f.auth!=='function')return false;
+                var a=f.auth(),c=a.currentUser;if(c&&c.uid===U)return true;var s=function(){a.signInWithCustomToken(T).catch(function(){})};
+                if(c)a.signOut().then(s).catch(function(){});else s();return true}
+                if(go())return;var t=setInterval(function(){if(go())clearInterval(t)},80);setTimeout(function(){clearInterval(t)},20000)})();"""
+            runOnUiThread { if (!isFinishing && ::web.isInitialized && Policy.isEd22Page(web.url ?: "")) web.evaluateJavascript(js, null) }
+        }
+    }
+
+    private fun signedOutOrSwitched() {
+        tracker.flush()
+        CookieManager.getInstance().removeAllCookies(null)
+        web.clearCache(true)
+        android.webkit.WebStorage.getInstance().deleteAllData()
+        startActivity(Intent(this, LoginActivity::class.java))
+        finish()
     }
 
     // ---------------- "My time" transparency panel ----------------
@@ -331,6 +373,7 @@ class MainActivity : AppCompatActivity() {
         foreground = false
         handler.removeCallbacks(ticker)
         tracker.flush()
+        HistorySyncWorker.kick(this)
         guard?.stop()
         web.onPause()
         super.onPause()
@@ -342,6 +385,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (!::web.isInitialized) { super.onDestroy(); return } // went straight to sign-in
+        io.shutdownNow()
         guard?.shutdown()
         if (isFinishing) app.log.append("app_stop", emptyMap())
         web.destroy()

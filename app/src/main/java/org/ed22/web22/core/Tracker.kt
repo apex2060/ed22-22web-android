@@ -13,6 +13,8 @@ class Tracker(
     private val tickMs: Long = 5_000,
     private val flushMs: Long = 60_000,
     private val now: () -> Long = { System.currentTimeMillis() },
+    /** Extra fields for each time entry (the chosen studentId). */
+    private val extra: () -> Map<String, Any?> = { emptyMap() },
 ) {
     /** host of the visible page; foreground = app resumed; idleSec = seconds since last touch. */
     data class Active(val host: String, val foreground: Boolean, val idleSec: Double, val audible: Boolean)
@@ -45,7 +47,7 @@ class Tracker(
     fun flush() {
         for ((host, sec) in pending) {
             if (sec < 0.5) continue
-            log.append("time", mapOf("host" to host, "category" to categorizer.categorize(host), "seconds" to Math.round(sec * 10) / 10.0))
+            log.append("time", mapOf("host" to host, "category" to categorizer.categorize(host), "seconds" to Math.round(sec * 10) / 10.0) + extra())
         }
         pending.clear()
         lastFlush = now()

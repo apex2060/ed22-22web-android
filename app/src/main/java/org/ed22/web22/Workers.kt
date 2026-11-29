@@ -68,3 +68,32 @@ class FilterCheckWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, pa
         }
     }
 }
+
+/** Uploads queued per-child history/stats days to Ed22 (activity docs). Failures stay queued. */
+class HistorySyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+    override fun doWork(): Result {
+        val app = applicationContext as Ed22App
+        if (!app.account.signedIn) return Result.success() // stays queued in the log until someone signs in
+        val r = app.historySync.flush()
+        if (r.uploaded + r.failed + r.denied > 0)
+            app.log.append("history_upload", mapOf("uploaded" to r.uploaded, "failed" to r.failed, "denied" to r.denied, "queued" to r.queued))
+        return if (r.offline || r.failed > 0) Result.retry() else Result.success()
+    }
+
+    companion object {
+        private val net get() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        fun schedule(ctx: Context) {
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
+                "ed22-history-sync", androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+                androidx.work.PeriodicWorkRequestBuilder<HistorySyncWorker>(15, TimeUnit.MINUTES).setConstraints(net).build(),
+            )
+        }
+        fun kick(ctx: Context) {
+            WorkManager.getInstance(ctx).enqueueUniqueWork(
+                "ed22-history-sync-now", androidx.work.ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<HistorySyncWorker>().setConstraints(net).setInitialDelay(10, TimeUnit.SECONDS)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS).build(),
+            )
+        }
+    }
+}

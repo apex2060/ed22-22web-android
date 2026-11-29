@@ -6,11 +6,10 @@
     <restriction android:key="device_id" android:restrictionType="string" android:title="@string/r_device_id_t" android:description="@string/r_device_id_d" />
     <restriction android:key="school_id" android:restrictionType="string" android:title="@string/r_school_id_t" android:description="@string/r_school_id_d" />
     <restriction android:key="student_id" android:restrictionType="string" android:title="@string/r_student_id_t" android:description="@string/r_student_id_d" />
-    <restriction android:key="homepage" android:restrictionType="string" android:title="@string/r_homepage_t" android:description="@string/r_homepage_d" android:defaultValue="https://www.google.com" />
     <restriction android:key="search_url" android:restrictionType="string" android:title="@string/r_search_url_t" android:description="@string/r_search_url_d" android:defaultValue="https://www.google.com/search?q=%s" />
     <restriction android:key="retention_days" android:restrictionType="integer" android:title="@string/r_retention_days_t" android:description="@string/r_retention_days_d" android:defaultValue="183" />
     <restriction android:key="idle_threshold_sec" android:restrictionType="integer" android:title="@string/r_idle_threshold_sec_t" android:description="@string/r_idle_threshold_sec_d" android:defaultValue="60" />
-    <restriction android:key="log_full_url" android:restrictionType="bool" android:title="@string/r_log_full_url_t" android:description="@string/r_log_full_url_d" android:defaultValue="false" />
+    <restriction android:key="log_full_url" android:restrictionType="bool" android:title="@string/r_log_full_url_t" android:description="@string/r_log_full_url_d" android:defaultValue="true" />
     <restriction android:key="enforce_safe_search" android:restrictionType="bool" android:title="@string/r_enforce_safe_search_t" android:description="@string/r_enforce_safe_search_d" android:defaultValue="true" />
     <restriction android:key="youtube_restrict" android:restrictionType="string" android:title="@string/r_youtube_restrict_t" android:description="@string/r_youtube_restrict_d" android:defaultValue="Moderate" />
     <restriction android:key="allowlist_only" android:restrictionType="bool" android:title="@string/r_allowlist_only_t" android:description="@string/r_allowlist_only_d" android:defaultValue="false" />
@@ -27,4 +26,5 @@
     <restriction android:key="filter_suggestive_threshold" android:restrictionType="string" android:title="@string/r_filter_suggestive_threshold_t" android:description="@string/r_filter_suggestive_threshold_d" android:defaultValue="0.85" />
     <restriction android:key="filter_scan_interval_ms" android:restrictionType="integer" android:title="@string/r_filter_scan_interval_ms_t" android:description="@string/r_filter_scan_interval_ms_d" android:defaultValue="2500" />
     <restriction android:key="allow_debugging" android:restrictionType="bool" android:title="@string/r_allow_debugging_t" android:description="@string/r_allow_debugging_d" android:defaultValue="false" />
+    <restriction android:key="ed22_headless" android:restrictionType="bool" android:title="@string/r_ed22_headless_t" android:description="@string/r_ed22_headless_d" android:defaultValue="true" />
 </restrictions>

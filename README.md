@@ -10,39 +10,41 @@
 
 It also adds:
 
-- **An on-device NSFW image filter.** Pictures on screen are checked with a small TensorFlow Lite model (MobileNetV2, about 3–4 MB). Explicit pictures are blurred on the spot. Questionable and explicit pictures are reported to `https://us.ed22.org/mobile/filterCheck` as **metadata only**; see [why](#why-flagged-images-are-not-uploaded).
+- **An on-device NSFW image filter.** Pictures on screen are checked with a small TensorFlow Lite model (MobileNetV2 1.4, 17 MB float). Explicit pictures are blurred on the spot. Questionable and explicit pictures are reported to `https://us.ed22.org/mobile/filterCheck` as **metadata only**; see [why](#why-flagged-images-are-not-uploaded).
 
 ---
 
+## Ed22 sign-in, child, history (1.1, same as 22Web desktop 1.1.2)
+
+- **Sign in first.** On launch (and after sign-out) 22Web shows only a **Quick Connect** screen, then **Who is using 22Web?**. Nothing can be browsed until both are done. `POST /project/admin/cloud/quickConnect {action:'redeem', code}` returns a Firebase custom token, exchanged for a session (Identity Toolkit REST, project `homeschool-express`). Children are `students` where `team.<uid>.roles` array-contains `Parent` (what /me and /mobile list; the uid is backtick-quoted in the field path). The refresh token and chosen `studentId` are stored encrypted with an Android Keystore key (`ed22-session.bin`, no backup).
+- **Home is always `https://us.ed22.org/browser`** (Home button, start page, cover "Go back"). A managed config cannot change it; `ed22.org` is always allowed.
+- **ed22.org pages are signed in as the same parent** using `/project/mobile/cloud/explorerAuth` (`{jwt, deviceId}` → `{token}`, the /mobile kiosk handoff) and the page's own `firebase.auth().signInWithCustomToken`. Tokens are never logged.
+- **`/me` (and anything under it) is blocked** on every ed22.org host and counted as a blocked visit.
+- **`headless=true`** is added once to ed22.org page URLs (Little Explorer convention; managed config `ed22_headless`, default on).
+- **Full URL history and stats per child.** Every visit/time/blocked log entry carries the `studentId`; `log_full_url` now defaults to **true**. Each child's days are uploaded to `students/{studentId}/team/portfolio/activity/22web:browse:YYYY-MM-DD` (activity v1, `source.addon: '22web'`, `web.platform: 'android'`) every 15 minutes and when the app goes to the background. Unchanged days are not re-sent, failures stay queued, PERMISSION_DENIED is recorded and not retried. The local SecureLog is the source and is never changed.
+- **Parent button** → the parent PIN Ed22 already uses (`profile/<uid>.pin`, read fresh, never stored or logged; 5 wrong → 1-minute lock) → "Signed in as <email>", History (14 days), Stats (7 days), Switch child, Sign out.
+
 ## Building the APK
 
-### Option A: GitHub (recommended, nothing to install)
+### GitHub (this repository)
 
-1. Push this folder to a GitHub repository (it can be private).
-2. The **Build 22Web for Android** workflow runs on every push to `main`, or by hand from the Actions tab. It:
-   - downloads GantMan's open-source NSFW model and converts it to TensorFlow Lite (`scripts/convert_model.py`),
-   - runs the unit tests,
-   - builds `app-release.apk`.
-3. Download the APK from the run's **Artifacts** section.
-
-Without a signing key the APK is signed with a debug key. That's fine for testing, but **use your district's key for deployment**. To do that, add these repository secrets:
-
-- `ED22_KEYSTORE_B64` (the .jks file, base64-encoded)
-- `ED22_KEYSTORE_PASSWORD`
-- `ED22_KEY_ALIAS`
-- `ED22_KEY_PASSWORD`
+Every push to `main` runs **Build APK** (`.github/workflows/build.yml`): it fetches the pinned model (`scripts/fetch_model.sh`), runs the unit tests, builds a release APK signed with the repository secrets `ED22_KEYSTORE_B64`, `ED22_KEYSTORE_PASSWORD`, `ED22_KEY_ALIAS`, `ED22_KEY_PASSWORD`, and publishes a GitHub Release `build-<versionCode>` with `ed22-22web.apk` (fixed name), `ed22-22web-<n>.apk`, a `.sha256` for each and `update.json` (`{package, versionCode, versionName, url, sha256}`). `versionCode` = run number; `versionName` = `web22.versionBase` (gradle.properties) + `.` + run number. Without the keystore secret the APK is debug-signed and not published.
 
 Keep using the same key for every release. Android won't install an update that is signed with a different key.
 
-### Option B: locally
+### Locally
 
-You need JDK 17, the Android SDK (`ANDROID_HOME`), Gradle 8.9 or later, and Python 3.11. Then run:
+JDK 17 and the Android SDK (`ANDROID_HOME` or `local.properties`):
 
 ```bash
-./build-apk.sh        # converts the model if missing, runs tests, builds the release APK
+./build-apk.sh        # fetches + verifies the model, runs tests, builds the release APK
 ```
 
 The release build **refuses to build without the model**. Pass `-PallowNoModel` to build without it; the filter is then disabled, and `imageFilterActive: false` is reported every day.
+
+### The model
+
+`scripts/fetch_model.sh` downloads GantMan/nsfw_model release **1.2.0** `mobilenet_v2_140_224.1.zip` (SHA-256 `22c08926…e109f7`) and installs its ready-made `mobilenet_v2_140_224/saved_model.tflite` (SHA-256 `380f98f7…96fab40`, 17.4 MB, float32 in/out, `[1,224,224,3]` RGB 0..1 → `[1,5]` drawings/hentai/neutral/porn/sexy). No TensorFlow conversion step is needed. The project is MIT-licensed (see its LICENSE.md for third-party parts).
 
 ## Deploying (IT)
 
@@ -116,7 +118,7 @@ If Ed22 does need to review or report actual images, do that under legal counsel
 - **Only what's inside 22Web is checked.** Android doesn't allow any app to watch the whole screen silently. Screen capture (`MediaProjection`) needs the student to approve it every session and always shows a capture indicator, so it can't be enforced. That's why making 22Web the *only* browser, through MDM, matters.
 - **There is a short delay.** A picture can be visible for up to about one scan interval before it is blurred.
 - **The model is small and imperfect.** Expect some false positives (swimwear, medical and art pages) and some misses. Tune the thresholds through managed configuration, and treat flags as prompts for a human to look, not as verdicts.
-- **Third-party model.** The model is GantMan's open-source `nsfw_model` (MobileNetV2, v1.1.0). Review its licence and test its accuracy on your own content before relying on it.
+- **Third-party model.** The model is GantMan's open-source `nsfw_model` (MobileNetV2 1.4 224, release 1.2.0). Review its licence and test its accuracy on your own content before relying on it.
 
 ## Project layout
 
@@ -130,16 +132,21 @@ app/src/main/java/org/ed22/web22/
     Reporter.kt         daily summary + upload
     ImageFilter.kt      filter thresholds, dHash, filterCheck payload, rate limiter
     Json.kt             dependency-free JSON
+    Ed22Client.kt       Quick Connect, Firebase REST, children, PIN, explorerAuth, Firestore upsert
+    HistorySync.kt      per-child activity docs + upload queue
   Ed22App.kt            app startup, log/key setup, report scheduling
   MainActivity.kt       the browser
+  LoginActivity.kt      Quick Connect + child picker
+  ParentArea.kt         PIN-gated history, stats, switch child, sign out
+  Account.kt            encrypted session, token refresh, explorerAuth cache
   ImageGuard.kt         on-screen capture → classify → blur/cover/report
   NsfwClassifier.kt     TensorFlow Lite wrapper
   LogKey.kt             Android Keystore-wrapped log key
   AppConfig.kt          managed configuration (MDM)
   Workers.kt            WorkManager jobs: daily report, filterCheck delivery
 app/src/main/assets/    filter_scan.js, blocked.html (+ the .tflite model after conversion)
-scripts/convert_model.py
-.github/workflows/build-android.yml
+scripts/fetch_model.sh
+.github/workflows/build.yml
 ```
 
 ## Log security
@@ -152,8 +159,8 @@ The log has the same guarantees and limits as the desktop version:
 
 ## Status
 
-- **Tested here:** the core logic (14 unit tests covering the log, tampering cases, retention, tracking, reports, policy and filter decisions).
-- **Not tested here:** the Android layer has not been compiled. The workspace has no Android SDK or internet, so the first GitHub Actions run is the first real build.
-- **Also untested:** the model download and conversion step. The release asset names in the upstream repository may need adjusting.
+- **Tested:** 21 JVM unit tests (the original 14 + 7 for Quick Connect/children/PIN parsing, /me blocking, headless, and history upload/dedupe/denied/offline). The app compiles and the release APK builds and signs locally and in GitHub Actions; the pinned model loads in TFLite with the expected shapes.
+- **Not tested on a real device:** a live Quick Connect sign-in, the PIN check, explorerAuth auto-login and the Firestore history upload against the real Ed22 backend; the image filter on real pages.
+- **Server endpoints** `project/me/cloud/security` and `mobile/filterCheck` do not exist yet. Calls fail and stay queued (daily reports retry for 14 days; filterCheck uses WorkManager retry/backoff). The payload formats below are proposals.
 
 Not included yet: multiple tabs, bookmarks, and an Ed22-hosted category list.
