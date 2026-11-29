@@ -71,6 +71,15 @@ object KioskLink {
         return HistorySync.Ack.of(b.getString("result"), b.getString("reason"))
     }
 
+    /**
+     * Hands one filter-check/1 report to the kiosk, which POSTs it to Ed22 with its own credentials (22 Web has no
+     * device token). Returns the HTTP status the kiosk got (0 = not sent: no kiosk, signed out, network).
+     */
+    fun filterCheck(ctx: Context, body: String): Int {
+        val b = call(ctx, "filterCheck", Bundle().apply { putString("body", body) }) ?: return 0
+        return b.getInt("status", 0)
+    }
+
     /** explorerAuth custom token + uid from the kiosk (cached 50 minutes), or null. Never logged. */
     fun siteToken(ctx: Context): Pair<String, String>? {
         site?.let { (t, u, exp) -> if (exp - System.currentTimeMillis() > 5 * 60_000) return t to u }

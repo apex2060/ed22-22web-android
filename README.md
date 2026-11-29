@@ -23,6 +23,7 @@ It also adds:
 - **ed22.org pages are signed in as the kiosk's account** with an explorerAuth custom token the kiosk mints for 22 Web (`siteToken`; cached 50 minutes, never logged) via the page's own `firebase.auth().signInWithCustomToken`. No kiosk or kiosk signed out = no auto sign-in.
 - **`/me` (and anything under it) is blocked** on every ed22.org host and counted as a blocked visit.
 - **`headless=true`** is added once to ed22.org page URLs (Little Explorer convention; managed config `ed22_headless`, default on).
+- **Image-filter reports go through the kiosk too.** The filter-check/1 body is handed to the kiosk (`filterCheck {body}`), which POSTs it to `https://us.ed22.org/mobile/filterCheck` with its own Firebase ID token (`Authorization: Bearer`) and `X-Ed22-Device`, filling `device.studentId` (active child) and `device.deviceId` (its device doc id). Only a 2xx is done; anything else (incl. 404, no kiosk, offline) stays queued with WorkManager backoff. A managed `device_token` without a kiosk still posts directly, signed as before.
 - **No Parent button.** Parents see history and stats in Ed22 (/me Activity); "Your time today" (shield) stays for the child.
 - **Address bar:** when focused it takes the whole toolbar and the other buttons hide; they come back on blur (Go, Back, or tapping the page).
 - **Icon:** `branding/22web-logo.png` → `python3 tools/make_icons.py` (all mipmap densities, adaptive + round icon, in-app logo; `--ico out.ico` also makes the Windows icon).
