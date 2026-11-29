@@ -30,6 +30,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.activity.addCallback
@@ -96,19 +97,20 @@ class MainActivity : AppCompatActivity() {
         progress = findViewById(R.id.progress)
         cover = findViewById(R.id.cover)
 
-        findViewById<ImageButton>(R.id.back).setOnClickListener { if (web.canGoBack()) web.goBack() }
-        findViewById<ImageButton>(R.id.forward).setOnClickListener { if (web.canGoForward()) web.goForward() }
-        findViewById<ImageButton>(R.id.reload).setOnClickListener { web.reload() }
+        findViewById<ImageButton>(R.id.reload).setOnClickListener { web.reload(); blurAddress() }
         findViewById<ImageButton>(R.id.home).setOnClickListener { load(app.config.homepage) }
-        findViewById<ImageButton>(R.id.shield).setOnClickListener { showMyTime() }
+        findViewById<ImageButton>(R.id.menu).setOnClickListener { showNavMenu(it) }
         findViewById<Button>(R.id.coverBack).setOnClickListener {
             guard?.hideCover()
             if (web.canGoBack()) web.goBack() else load(app.config.homepage)
         }
         // Focused address bar takes the whole toolbar; the buttons come back on blur.
-        val toolButtons = listOf(R.id.back, R.id.forward, R.id.reload, R.id.home, R.id.shield).map { findViewById<View>(it) }
+        // Reload is the one button shown only while editing the address.
+        val toolButtons = listOf(R.id.home, R.id.menu).map { findViewById<View>(it) }
+        val reload = findViewById<View>(R.id.reload)
         address.setOnFocusChangeListener { _, focused ->
             toolButtons.forEach { it.visibility = if (focused) View.GONE else View.VISIBLE }
+            reload.visibility = if (focused) View.VISIBLE else View.GONE
             if (!focused) updateAddress(currentUrl)
         }
         address.setOnEditorActionListener { _, actionId, event ->
@@ -246,6 +248,18 @@ class MainActivity : AppCompatActivity() {
             app.log.append("download", mapOf("host" to host, "filename" to name, "mime" to mime, "state" to "started"))
             Toast.makeText(this, getString(R.string.download_started, name), Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** Top-right overflow menu: Back / Forward, disabled when the page can't go that way. */
+    private fun showNavMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, R.string.back).isEnabled = web.canGoBack()
+        menu.menu.add(0, 2, 1, R.string.forward).isEnabled = web.canGoForward()
+        menu.setOnMenuItemClickListener {
+            when (it.itemId) { 1 -> if (web.canGoBack()) web.goBack(); 2 -> if (web.canGoForward()) web.goForward() }
+            true
+        }
+        menu.show()
     }
 
     private fun blurAddress() {

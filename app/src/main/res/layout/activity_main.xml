@@ -16,9 +16,6 @@
         android:paddingStart="4dp"
         android:paddingEnd="4dp">
 
-        <ImageButton android:id="@+id/back" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/back" android:src="@drawable/ic_back" />
-        <ImageButton android:id="@+id/forward" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/forward" android:src="@drawable/ic_forward" />
-        <ImageButton android:id="@+id/reload" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/reload" android:src="@drawable/ic_reload" />
         <ImageButton android:id="@+id/home" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/home" android:src="@drawable/ic_home" />
 
         <EditText
@@ -39,7 +36,10 @@
             android:singleLine="true"
             android:textSize="15sp" />
 
-        <ImageButton android:id="@+id/shield" style="@style/Widget.AppCompat.ActionButton" android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="@string/protected_label" android:src="@drawable/ic_shield" />
+        <!-- Reload shows only while the address bar has focus; Back/Forward live in the overflow menu; the shield is hidden. -->
+        <ImageButton android:id="@+id/reload" style="@style/Widget.AppCompat.ActionButton" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/reload" android:src="@drawable/ic_reload" android:visibility="gone" />
+        <ImageButton android:id="@+id/menu" style="@style/Widget.AppCompat.ActionButton.Overflow" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="@string/more_options" android:src="@drawable/ic_more" />
+        <ImageButton android:id="@+id/shield" style="@style/Widget.AppCompat.ActionButton" android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="@string/protected_label" android:src="@drawable/ic_shield" android:visibility="gone" />
     </LinearLayout>
 
     <ProgressBar
