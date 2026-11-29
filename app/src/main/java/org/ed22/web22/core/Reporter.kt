@@ -17,6 +17,9 @@ data class ReportConfig(
     val appVersion: String = "",
     val platform: String = "android",
     val keyProtection: String = "unknown",
+    /** Random id made with each new log chain (new install, or the log restarted after its key was lost), so
+     *  (installId, logSeq) stays unique when logSeq starts again at 1. */
+    val installId: String = "",
 )
 
 /** (url, headers, body) -> HTTP status code; throws on network failure. */
@@ -42,7 +45,7 @@ object Signing {
     fun device(cfg: ReportConfig) = mapOf(
         "deviceId" to cfg.deviceId.ifEmpty { null }, "schoolId" to cfg.schoolId.ifEmpty { null },
         "studentId" to cfg.studentId.ifEmpty { null }, "app" to "22Web", "appVersion" to cfg.appVersion,
-        "platform" to cfg.platform,
+        "platform" to cfg.platform, "installId" to cfg.installId.ifEmpty { null },
     )
 }
 

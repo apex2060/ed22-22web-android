@@ -133,7 +133,7 @@ class CoreTest {
         log.append("time", mapOf("host" to "www.khanacademy.org", "category" to "education", "seconds" to 600.0))
         log.append("filter_flag", mapOf("host" to "x.example", "action" to "blurred"))
         now += 2 * SecureLog.DAY_MS
-        val cfg = ReportConfig("https://us.ed22.org/project/me/cloud/security", "https://us.ed22.org/mobile/filterCheck", deviceToken = "tok")
+        val cfg = ReportConfig("https://us.ed22.org/project/me/cloud/security", "https://us.ed22.org/project/mobile/cloud/filterCheck", deviceToken = "tok")
         val calls = mutableListOf<Triple<String, Map<String, String>, String>>()
         var status = 503
         val rep = Reporter(log, cfg, { u, h, b -> calls += Triple(u, h, b); status }, now = { now })

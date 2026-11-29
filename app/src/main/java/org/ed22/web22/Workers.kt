@@ -12,6 +12,7 @@ import androidx.work.workDataOf
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
+import org.ed22.web22.core.FilterCheck
 import org.ed22.web22.core.Signing
 
 object Http {
@@ -42,20 +43,25 @@ class DailyReportWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, pa
 
 /**
  * Delivers one filterCheck event (metadata only — no pixels) through the Little Explorer kiosk, which adds its
- * credentials and the active student. Only a 2xx is done; everything else (no kiosk, signed out, offline, 404
- * while the endpoint isn't deployed, other errors) stays queued with WorkManager backoff. A managed device_token
- * (MDM, no kiosk) still posts directly as before.
+ * credentials. device.studentId is stamped when the image is seen (the kiosk only fills it if missing).
+ * Kiosk result ok = stored (incl. duplicate / full / no active student) -> done; denied (400/403/404, bad body) ->
+ * dropped; anything else (no kiosk, signed out, 401 after a token refresh, 429, 5xx, offline) -> WorkManager backoff.
+ * A managed device_token (MDM, no kiosk) still posts directly, with the same status handling.
  */
 class FilterCheckWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val app = applicationContext as Ed22App
         val body = inputData.getString(KEY_BODY) ?: return Result.failure()
-        val code = try {
+        val result = try {
             if (!KioskLink.verified(app) && app.config.deviceToken.isNotEmpty())
-                Http.post(app.config.filterEndpoint, Signing.headers(app.reportCfg, body), body)
+                FilterCheck.result(Http.post(app.config.filterEndpoint, Signing.headers(app.reportCfg, body), body))
             else KioskLink.filterCheck(app, body)
-        } catch (e: Exception) { 0 }
-        return if (code in 200..299) Result.success() else Result.retry()
+        } catch (e: Exception) { "error" }
+        return when (result) {
+            "ok" -> Result.success()
+            "denied" -> { app.log.append("filter_check_rejected", mapOf("result" to result)); Result.failure() }
+            else -> Result.retry()
+        }
     }
 
     companion object {

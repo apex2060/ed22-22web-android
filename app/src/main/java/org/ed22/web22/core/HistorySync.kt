@@ -10,7 +10,7 @@ import java.time.ZoneId
  * signed in to Ed22 and writes it to that child's record (same path and shape as 22Web desktop 1.1.2,
  * the activity collection /me's Activity tab reads):
  *
- *   students/{studentId}/team/portfolio/activity/22web:browse:YYYY-MM-DD
+ *   students/{studentId}/team/portfolio/activity/22web:YYYY-MM-DD (kiosk merges visits.{deviceId})
  *   { v:1, studentId, kind:'progress', source:{addon:'22web', ref:{deviceId}}, title:'Browsing in 22 Web',
  *     summary, metrics:{minutes, pages, count}, at, by, byRole:'system', href:'', dedupeKey,
  *     web:{date, deviceId, platform:'android', activeSeconds, pageViews, blocked,
@@ -53,7 +53,7 @@ class HistorySync(
         const val MAX_VISITS = 500
         const val MAX_SITES = 50
         const val MAX_ATTEMPTS = 20
-        fun docId(date: String) = "22web:browse:$date"
+        fun docId(date: String) = "22web:$date" // one doc per child per day (the kiosk owns the write)
         /** The day as JSON for the kiosk (`at` as an ISO-8601 string; the kiosk turns it back into a timestamp). */
         fun toWire(doc: Map<String, Any?>): String = Json.encode(doc.mapValues { (k, v) -> if (k == "at" && v is Instant) v.toString() else v })
         fun path(studentId: String, date: String) = "students/$studentId/team/portfolio/activity/${docId(date)}"

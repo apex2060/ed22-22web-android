@@ -10,7 +10,7 @@
 
 It also adds:
 
-- **An on-device NSFW image filter.** Pictures on screen are checked with a small TensorFlow Lite model (MobileNetV2 1.4, 17 MB float). Explicit pictures are blurred on the spot. Questionable and explicit pictures are reported to `https://us.ed22.org/mobile/filterCheck` as **metadata only**; see [why](#why-flagged-images-are-not-uploaded).
+- **An on-device NSFW image filter.** Pictures on screen are checked with a small TensorFlow Lite model (MobileNetV2 1.4, 17 MB float). Explicit pictures are blurred on the spot. Questionable and explicit pictures are reported to `https://us.ed22.org/project/mobile/cloud/filterCheck` as **metadata only**; see [why](#why-flagged-images-are-not-uploaded).
 
 ---
 
@@ -18,12 +18,12 @@ It also adds:
 
 - **Opens straight to `https://us.ed22.org/browser`.** No Quick Connect, no child picker, no parent PIN, no intro screen. Home is always `/browser` (Home button, start page, cover "Go back"); a managed config cannot change it; `ed22.org` is always allowed.
 - **The kiosk says who the child is.** 22 Web asks the Little Explorer kiosk (`org.ed22.kiosk`) on start, on resume and every minute (`KioskLink`, ContentProvider `content://org.ed22.kiosk.web22`, method `status` → `{signedIn, studentId}`). Every visit/time/blocked log entry carries that `studentId` (studentId only, never childId). No kiosk = entries have no student and stay local only (managed `student_id` is the fallback).
-- **History goes through the kiosk.** Each child's day (activity v1, `students/{studentId}/team/portfolio/activity/22web:browse:YYYY-MM-DD`, `source.addon: '22web'`, `web.platform: 'android'`, title "Browsing in 22 Web") is handed to the kiosk with `putDay {studentId, date, doc}` every 15 minutes and when 22 Web goes to the background; the kiosk writes it as its signed-in account and fills in `by`. A day stays queued until the kiosk answers `ok`/`queued`; `denied` is recorded and not retried; unchanged days are not re-sent. The local SecureLog is the source and is never changed.
+- **History goes through the kiosk.** Each child's day (activity v1, `students/{studentId}/team/portfolio/activity/22web:YYYY-MM-DD`, `source.addon: '22web'`, `web.platform: 'android'`, title "Browsing in 22 Web") is handed to the kiosk with `putDay {studentId, date, doc}` every 15 minutes and when 22 Web goes to the background; the kiosk writes it as its signed-in account and fills in `by`. A day stays queued until the kiosk answers `ok`/`queued`; `denied` is recorded and not retried; unchanged days are not re-sent. The local SecureLog is the source and is never changed.
 - **Both sides check each other.** 22 Web only talks to the provider if it belongs to `org.ed22.kiosk` signed with the Little Explorer release certificate (`20b1728d…c549`); the kiosk only answers `org.ed22.web22` signed with the 22 Web certificate (`a6062fd8…a93e`).
 - **ed22.org pages are signed in as the kiosk's account** with an explorerAuth custom token the kiosk mints for 22 Web (`siteToken`; cached 50 minutes, never logged) via the page's own `firebase.auth().signInWithCustomToken`. No kiosk or kiosk signed out = no auto sign-in.
 - **`/me` (and anything under it) is blocked** on every ed22.org host and counted as a blocked visit.
 - **`headless=true`** is added once to ed22.org page URLs (Little Explorer convention; managed config `ed22_headless`, default on).
-- **Image-filter reports go through the kiosk too.** The filter-check/1 body is handed to the kiosk (`filterCheck {body}`), which POSTs it to `https://us.ed22.org/mobile/filterCheck` with its own Firebase ID token (`Authorization: Bearer`) and `X-Ed22-Device`, filling `device.studentId` (active child) and `device.deviceId` (its device doc id). Only a 2xx is done; anything else (incl. 404, no kiosk, offline) stays queued with WorkManager backoff. A managed `device_token` without a kiosk still posts directly, signed as before.
+- **Image-filter reports go through the kiosk too.** The filter-check/1 body is handed to the kiosk (`filterCheck {body}`), which POSTs it to `https://us.ed22.org/project/mobile/cloud/filterCheck` with its own Firebase ID token (`Authorization: Bearer`) and `X-Ed22-Device` (raw device id), setting `device.deviceId` to its device doc id. `device.studentId` is stamped by 22 Web when the image is seen (the kiosk only fills it if missing). `device.installId` is a random id made with each new log chain, so `(installId, logSeq)` stays unique if the log restarts. Kiosk result `ok` (2xx: stored, duplicate, full, or no active student) = done; `denied` (other 4xx) = dropped; anything else (401 after a token refresh, 429, 5xx, offline, no kiosk) = retried with WorkManager backoff. A managed `device_token` without a kiosk still posts directly, signed, with the same status handling.
 - **No Parent button.** Parents see history and stats in Ed22 (/me Activity); "Your time today" (shield) stays for the child.
 - **Address bar:** when focused it takes the whole toolbar and the other buttons hide; they come back on blur (Go, Back, or tapping the page).
 - **Icon:** `branding/22web-logo.png` → `python3 tools/make_icons.py` (all mipmap densities, adaptive + round icon, in-app logo; `--ico out.ico` also makes the Windows icon).
@@ -80,7 +80,7 @@ Reports are capped at **30 per device per hour**, and the same picture (by hash)
 
 ### filterCheck payload
 
-`POST https://us.ed22.org/mobile/filterCheck` sends the same headers as the daily report:
+`POST https://us.ed22.org/project/mobile/cloud/filterCheck` sends the same headers as the daily report:
 
 - `Authorization: Bearer <device_token>`
 - `X-Ed22-Signature: sha256=<HMAC(device_token, body)>`

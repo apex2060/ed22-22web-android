@@ -54,7 +54,7 @@ data class AppConfig(
 
             return AppConfig(
                 reportEndpoint = str("report_endpoint", "https://us.ed22.org/project/me/cloud/security"),
-                filterEndpoint = str("filter_endpoint", "https://us.ed22.org/mobile/filterCheck"),
+                filterEndpoint = str("filter_endpoint", "https://us.ed22.org/project/mobile/cloud/filterCheck"),
                 deviceToken = str("device_token", ""),
                 deviceId = str("device_id", ""),
                 schoolId = str("school_id", ""),

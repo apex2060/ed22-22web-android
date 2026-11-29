@@ -40,7 +40,7 @@ class Ed22Test {
         assertEquals(2, r.uploaded)
         val today = LocalDate.now(zone).toString()
         val (path, doc) = sent.first { it.first.contains("/k1/") }
-        assertEquals("students/k1/team/portfolio/activity/22web:browse:$today", path)
+        assertEquals("students/k1/team/portfolio/activity/22web:$today", path)
         @Suppress("UNCHECKED_CAST") val web = doc["web"] as Map<String, Any?>
         assertEquals(2L, (doc["metrics"] as Map<*, *>)["minutes"])
         assertEquals(1L, web["blocked"])
@@ -60,6 +60,17 @@ class Ed22Test {
         assertEquals(1, hs.flush().denied)
         val before = sent.size
         hs.flush(); assertEquals(before, sent.size)
+    }
+
+    @Test fun filterCheckStatusAndInstallId() {
+        assertEquals("ok", FilterCheck.result(200)); assertEquals("ok", FilterCheck.result(201))
+        assertEquals("error", FilterCheck.result(401)); assertEquals("error", FilterCheck.result(429))
+        assertEquals("error", FilterCheck.result(503)); assertEquals("error", FilterCheck.result(0))
+        assertEquals("denied", FilterCheck.result(400)); assertEquals("denied", FilterCheck.result(403)); assertEquals("denied", FilterCheck.result(404))
+        val cfg = ReportConfig("r", "https://us.ed22.org/project/mobile/cloud/filterCheck", studentId = "k1", installId = "i-1")
+        val d = Signing.device(cfg)
+        assertEquals("k1", d["studentId"]); assertEquals("i-1", d["installId"])
+        assertNull(Signing.device(ReportConfig("r", "f"))["installId"])
     }
 
     @Test fun kioskAckMapping() {

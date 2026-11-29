@@ -73,11 +73,11 @@ object KioskLink {
 
     /**
      * Hands one filter-check/1 report to the kiosk, which POSTs it to Ed22 with its own credentials (22 Web has no
-     * device token). Returns the HTTP status the kiosk got (0 = not sent: no kiosk, signed out, network).
+     * device token). Returns the kiosk's result: "ok" (stored), "denied" (drop it), anything else = retry later.
      */
-    fun filterCheck(ctx: Context, body: String): Int {
-        val b = call(ctx, "filterCheck", Bundle().apply { putString("body", body) }) ?: return 0
-        return b.getInt("status", 0)
+    fun filterCheck(ctx: Context, body: String): String {
+        val b = call(ctx, "filterCheck", Bundle().apply { putString("body", body) }) ?: return "no_kiosk"
+        return b.getString("result") ?: "error"
     }
 
     /** explorerAuth custom token + uid from the kiosk (cached 50 minutes), or null. Never logged. */

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <restrictions xmlns:android="http://schemas.android.com/apk/res/android">
     <restriction android:key="report_endpoint" android:restrictionType="string" android:title="@string/r_report_endpoint_t" android:description="@string/r_report_endpoint_d" android:defaultValue="https://us.ed22.org/project/me/cloud/security" />
-    <restriction android:key="filter_endpoint" android:restrictionType="string" android:title="@string/r_filter_endpoint_t" android:description="@string/r_filter_endpoint_d" android:defaultValue="https://us.ed22.org/mobile/filterCheck" />
+    <restriction android:key="filter_endpoint" android:restrictionType="string" android:title="@string/r_filter_endpoint_t" android:description="@string/r_filter_endpoint_d" android:defaultValue="https://us.ed22.org/project/mobile/cloud/filterCheck" />
     <restriction android:key="device_token" android:restrictionType="string" android:title="@string/r_device_token_t" android:description="@string/r_device_token_d" />
     <restriction android:key="device_id" android:restrictionType="string" android:title="@string/r_device_id_t" android:description="@string/r_device_id_d" />
     <restriction android:key="school_id" android:restrictionType="string" android:title="@string/r_school_id_t" android:description="@string/r_school_id_d" />

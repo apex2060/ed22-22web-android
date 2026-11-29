@@ -30,6 +30,9 @@ class Ed22App : Application() {
         private set
     lateinit var historySync: org.ed22.web22.core.HistorySync
         private set
+    /** Per log chain random id (see ReportConfig.installId); lives in the log folder so it is renewed with it. */
+    lateinit var installId: String
+        private set
     val filterLimiter = FilterRateLimiter(maxPerHour = 30)
     @Volatile var imageFilterActive = false
 
@@ -50,6 +53,10 @@ class Ed22App : Application() {
             keyLost = true
         }
         log = SecureLog(dir, key, config.retentionDays)
+        installId = File(dir, "install-id").let { f ->
+            f.takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: java.util.UUID.randomUUID().toString().also { f.writeText(it) }
+        }
         if (keyLost) log.append("tamper_detected", mapOf("events" to listOf(mapOf("reason" to "key_lost")), "count" to 1))
         log.append("app_start", mapOf("version" to BuildConfig.VERSION_NAME, "sdk" to Build.VERSION.SDK_INT, "model" to Build.MODEL))
 
@@ -80,7 +87,7 @@ class Ed22App : Application() {
             reportEndpoint = config.reportEndpoint, filterEndpoint = config.filterEndpoint,
             deviceToken = config.deviceToken, deviceId = deviceId, schoolId = config.schoolId,
             studentId = studentId, appVersion = BuildConfig.VERSION_NAME, platform = "android",
-            keyProtection = LogKey.PROTECTION,
+            keyProtection = LogKey.PROTECTION, installId = installId,
         )
         reporter = Reporter(log, reportCfg, Http::post, extraIntegrity = { mapOf("imageFilterActive" to imageFilterActive) })
     }
