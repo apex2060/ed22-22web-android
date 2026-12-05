@@ -21,6 +21,10 @@ const { SessionStore } = require('./session');
 const { HistoryStore } = require('./history');
 const { HistorySync } = require('./historySync');
 const pinlib = require('./parentpin');
+const { settingsOf, Usage, timeState, tabletMinutes, EXTRA_MS } = require('./screentime');
+const { accessOf, ACCESS_TYPES } = require('./policy');
+const F = require('./imagefilter');
+const { ImageGuard, Classifier } = require('./imageguard');
 const crypto = require('crypto');
 
 const UI_HEIGHT = 86;
@@ -57,6 +61,15 @@ let nextTabId = 1;
 let installId = '';
 // In-memory custom token for signing ed22.org pages in as the parent. Never written to disk or logs.
 let siteAuth = { token: null, expiresAt: 0, uid: '' };
+// Screen time (screentime.js): usage on this computer, the state now. Settings + tablets' minutes are kept in the session.
+let usage = null;
+let timeNow = null;
+let lastTimeTick = 0;
+// Picture filter (imageguard.js); reports go out with this computer's explorerAuth session (never logged).
+let guard = null;
+let filterQueue = null;
+const filterLimiter = new F.RateLimiter(30);
+let filterAuth = { token: null, expiresAt: 0 };
 
 
 // ---------------- logging helpers ----------------
@@ -77,15 +90,39 @@ function logVisit(tab, url) {
 function layout() {
   if (!win) return;
   const [width, height] = win.getContentSize();
-  uiView.setBounds({ x: 0, y: 0, width, height: panelOpen || !ready() ? height : UI_HEIGHT });
+  uiView.setBounds({ x: 0, y: 0, width, height: panelOpen || !ready() || activeCovered() ? height : UI_HEIGHT });
   for (const [id, t] of tabs) {
     t.view.setVisible(ready() && id === activeTabId);
     t.view.setBounds({ x: 0, y: UI_HEIGHT, width, height: Math.max(0, height - UI_HEIGHT) });
   }
 }
 
+const activeCovered = () => {
+  const t = tabs.get(activeTabId);
+  return !!(t && t.covered);
+};
+
+/** The toolbar view goes in front of the page while the Parent area or a cover is shown. */
+function raiseUi() {
+  if (!win || !uiView) return;
+  const front = panelOpen || activeCovered();
+  win.contentView.removeChildView(uiView);
+  win.contentView.addChildView(uiView, front ? undefined : 0);
+  layout();
+}
+
+function setCovered(tab, on) {
+  if (!tab || tab.covered === on) return;
+  tab.covered = on;
+  if (tab.id === activeTabId) raiseUi();
+  pushState();
+}
+
 function tabState() {
+  const time = ready() && timeNow && timeNow.allowed && timeNow.left !== Infinity ? { left: Math.max(0, Math.floor(timeNow.left)), warn: !!timeNow.warn } : null;
   return {
+    covered: activeCovered(),
+    time,
     activeTabId,
     tabs: [...tabs.values()].map((t) => {
       const wc = t.view.webContents;
@@ -125,7 +162,7 @@ function createTab(url = HOME_URL, { activate = true } = {}) {
       safeDialogs: true,
     },
   });
-  const tab = { id, view, lastLogged: null, favicon: null, lastNav: null };
+  const tab = { id, view, lastLogged: null, favicon: null, lastNav: null, gen: 0, covered: false };
   tabs.set(id, tab);
   win.contentView.addChildView(view);
   const wc = view.webContents;
@@ -134,6 +171,14 @@ function createTab(url = HOME_URL, { activate = true } = {}) {
     // Popups open as normal, tracked tabs.
     createTab(target);
     return { action: 'deny' };
+  });
+  wc.on('did-start-navigation', (e, _u, isInPlace, isMainFrame) => {
+    const main = typeof isMainFrame === 'boolean' ? isMainFrame : !!(e && e.isMainFrame);
+    const same = typeof isInPlace === 'boolean' ? isInPlace : !!(e && e.isSameDocument);
+    if (main && !same) {
+      tab.gen++; // a scan that started on the old page is thrown away
+      setCovered(tab, false);
+    }
   });
   wc.on('did-navigate', (_e, u) => {
     logVisit(tab, u);
@@ -154,7 +199,8 @@ function createTab(url = HOME_URL, { activate = true } = {}) {
     // -20 = ERR_BLOCKED_BY_CLIENT (our policy cancelled the request)
     if (isMainFrame && code === -20) {
       const reason = blockReason(failedUrl, config) || 'blocked';
-      wc.loadURL(`ed22://pages/blocked.html?u=${encodeURIComponent(failedUrl)}&r=${encodeURIComponent(reason)}`);
+      const next = /^time_/.test(reason) && timeNow && timeNow.next ? `&n=${timeNow.next}` : '';
+      wc.loadURL(`ed22://pages/blocked.html?u=${encodeURIComponent(failedUrl)}&r=${encodeURIComponent(reason)}${next}`);
     }
   });
   wc.on('page-favicon-updated', (_e, icons) => {
@@ -183,7 +229,7 @@ function switchTab(id) {
   if (!tabs.has(id)) return;
   tracker && tracker.flush(); // attribute time to the previous tab's site first
   activeTabId = id;
-  layout();
+  raiseUi();
   pushState();
 }
 
@@ -300,9 +346,7 @@ function createWindow() {
 function setPanel(open) {
   panelOpen = !!open;
   // Bring the UI view to the front while the panel is open so it can overlay the page.
-  win.contentView.removeChildView(uiView);
-  win.contentView.addChildView(uiView, panelOpen ? undefined : 0);
-  layout();
+  raiseUi();
   // Keyboard focus follows the panel: the toolbar view while it is open (PIN box), the page when it closes.
   const target = panelOpen ? uiView.webContents : activeWc();
   if (target && !target.isDestroyed()) target.focus();
@@ -327,6 +371,15 @@ ipcMain.on('nav:reload', fromUi(() => activeWc()?.reload()));
 ipcMain.on('nav:stop', fromUi(() => activeWc()?.stop()));
 ipcMain.on('nav:home', fromUi(() => activeWc()?.loadURL(HOME_URL))); // Home is always https://us.ed22.org/browser
 ipcMain.on('ui:panel', fromUi((open) => ready() && setPanel(open)));
+// The picture-filter cover's Back button: leave the page.
+ipcMain.on('cover:back', fromUi(() => {
+  const t = tabs.get(activeTabId);
+  if (!t) return;
+  setCovered(t, false);
+  const wc = t.view.webContents;
+  if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+  else wc.loadURL(HOME_URL);
+}));
 
 // ---------------- sign-in gate: Quick Connect code -> choose child ----------------
 
@@ -466,6 +519,8 @@ async function closeBrowsing() {
   parentUnlock = { until: 0, level: 'none' };
   panelOpen = false;
   siteAuth = { token: null, expiresAt: 0, uid: '' };
+  filterAuth = { token: null, expiresAt: 0 };
+  timeNow = null;
   try {
     const ses = session_(); // the browsing session (cookies/logins of whoever was using it)
     await ses.clearStorageData();
@@ -511,6 +566,8 @@ async function enterBrowser() {
   config.studentId = session.studentId;
   log.append('student_selected', { studentId: session.studentId });
   setGate({ step: 'ready', busy: false, error: '', children: [] });
+  updateTime(Date.now());
+  refreshTimeSettings().catch((e) => log.append('time_settings_failed', { error: String((e && e.message) || e).slice(0, 120) }));
   setPanel(false);
   if (win && tabs.size === 0) createTab(HOME_URL);
   layout();
@@ -652,6 +709,168 @@ ipcMain.handle('parent:signOut', fromUi(async () => {
   return publicGate();
 }));
 
+// ---------------- screen time (same Ed22 settings and rule code as Little Explorer; screentime.js) ----------------
+
+const dayKeyOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+/** students/{sid}.deviceTime + the 22 Web App tool, and today's minutes on the parent's tablets. Kept in the session for offline use. */
+async function refreshTimeSettings() {
+  if (!ready()) return;
+  const sid = session.studentId;
+  const jwt = await idToken();
+  const student = await client.getStudentRules(jwt, sid);
+  let tablets = 0;
+  try {
+    tablets = tabletMinutes(await client.listTablets(jwt, session.uid), sid, Date.now());
+  } catch {
+    /* tablets unknown: count this computer only */
+  }
+  if (!ready() || session.studentId !== sid) return;
+  session.time = { sid, settings: settingsOf(student), tablets, date: dayKeyOf(Date.now()), at: Date.now() };
+  persist();
+  updateTime(Date.now());
+}
+
+function computeTime(now) {
+  if (!ready()) return null;
+  const sid = session.studentId;
+  const t = session.time && session.time.sid === sid ? session.time : null;
+  const extra = (session.extra && Number(session.extra[sid])) || 0;
+  return timeState({ settings: t ? t.settings : null, sid, now, usage, elsewhereMinutes: t && t.date === dayKeyOf(now) ? t.tablets : 0, extraUntil: extra });
+}
+
+/** Recompute; when the child runs out (or gets time back), every non-ed22 tab is reloaded so the block (or the page) shows. */
+function updateTime(now) {
+  const prev = timeNow;
+  timeNow = computeTime(now);
+  const was = prev ? prev.allowed : true;
+  const is = timeNow ? timeNow.allowed : true;
+  if (was !== is) {
+    if (timeNow) log.append(is ? 'time_open' : 'time_up', { studentId: session.studentId, why: timeNow.why });
+    for (const t of tabs.values()) {
+      const wc = t.view.webContents;
+      const url = wc.getURL();
+      if (!is && /^https?:/i.test(url) && blockReason(url, config)) wc.reload();
+      if (is && url.startsWith('ed22://pages/blocked.html')) {
+        const q = new URL(url).searchParams;
+        if (/^time_/.test(q.get('r') || '') && /^https?:/i.test(q.get('u') || '')) wc.loadURL(q.get('u'));
+      }
+    }
+  }
+  const key = (x) => (x ? `${x.allowed}|${x.warn}|${x.left === Infinity ? '' : Math.floor(x.left)}` : '');
+  if (key(prev) !== key(timeNow)) pushState();
+}
+
+/** Every 5 s: count active time (window in front, someone at the keyboard/mouse or sound playing), then recheck. */
+let timeTicks = 0;
+function timeTick() {
+  const now = Date.now();
+  const wc = activeWc();
+  if (ready() && win && !win.isMinimized() && win.isFocused() && wc && lastTimeTick
+    && (powerMonitor.getSystemIdleTime() < config.idleThresholdSec || wc.isCurrentlyAudible())) {
+    usage.add(session.studentId, now, Math.min(now - lastTimeTick, 10000));
+  }
+  lastTimeTick = now;
+  updateTime(now);
+  if (++timeTicks % 12 === 0) usage.save();
+  if (timeTicks % 60 === 0) refreshTimeSettings().catch(() => {}); // settings + tablets every 5 minutes
+}
+
+// ---------------- picture filter ----------------
+
+/** An ID token for this computer's explorerAuth session (claim explorerDevice = installId), what filterCheck checks. Never logged. */
+async function filterToken() {
+  if (filterAuth.token && filterAuth.expiresAt - Date.now() > 120000) return { token: filterAuth.token, device: installId };
+  const custom = await explorerToken();
+  const t = await client.signInWithCustomToken(custom);
+  filterAuth = { token: t.idToken, expiresAt: t.expiresAt };
+  return { token: filterAuth.token, device: installId };
+}
+
+function onFlag({ url, kind, src, w, h, hash, verdict }) {
+  if (!ready() || !filterLimiter.allow(hash)) return;
+  const host = hostOf(url);
+  const category = categorizer.categorize(host);
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const seq = log.append('filter_flag', {
+    url: sanitizeUrlForLog(url, config.logFullUrl), host, category, kind, src: src && /^https?:/i.test(src) ? sanitizeUrlForLog(src, false) : null,
+    dHash: hash, explicit: r3(verdict.explicit), suggestive: r3(verdict.suggestive), action: verdict.action === 'blur' ? 'blurred' : 'reported', studentId: session.studentId,
+  });
+  const uid = session.uid || '';
+  filterQueue.add(F.buildFilterCheck({
+    device: { deviceId: `exp_${uid}_${installId}`, schoolId: config.schoolId || null, studentId: session.studentId, app: '22Web', appVersion: app.getVersion(), platform: 'windows', installId },
+    ts: Date.now(), pageUrl: url, host, category, kind, src, widthPx: w, heightPx: h, hash, verdict, logSeq: seq,
+  }));
+  filterQueue.flush().catch(() => {});
+}
+
+async function startImageFilter() {
+  if (!config.imageFilterEnabled) return;
+  const modelPath = app.isPackaged ? path.join(process.resourcesPath, 'model', 'nsfw.onnx') : path.join(__dirname, '..', '..', 'model', 'nsfw.onnx');
+  let classifier;
+  try {
+    classifier = await new Classifier(modelPath).load();
+  } catch (e) {
+    log.append('filter_unavailable', { reason: 'model_missing_or_invalid' });
+    console.log('[22Web] picture filter unavailable:', e && e.message);
+    return;
+  }
+  guard = new ImageGuard({
+    classifier,
+    intervalMs: config.filterScanIntervalMs,
+    thresholds: { blur: Number(config.filterBlurThreshold) || 0.8, report: Number(config.filterReportThreshold) || 0.5, suggestive: Number(config.filterSuggestiveThreshold) || 0.85 },
+    current: () => {
+      const t = tabs.get(activeTabId);
+      if (!ready() || !t || !win || win.isMinimized()) return null;
+      return { tab: t, url: t.view.webContents.getURL() };
+    },
+    cover: (tab) => setCovered(tab, true),
+    flag: onFlag,
+  });
+  guard.start();
+  log.append('filter_started', { model: F.MODEL_NAME });
+}
+
+// Parent area › Settings: camera / microphone / location (allow or block each, default allow) and screen time.
+ipcMain.handle('parent:settings', fromUi(() => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  const access = {};
+  for (const t of ACCESS_TYPES) access[t] = accessOf(t, session.access, config);
+  const now = Date.now();
+  const s = computeTime(now) || {};
+  const used = usage ? Math.round(usage.minutes(session.studentId, new Date(new Date(now).toDateString()).getTime(), now)) : 0;
+  const t = session.time && session.time.sid === session.studentId ? session.time : null;
+  return {
+    access,
+    time: {
+      allowed: s.allowed !== false, why: s.why || 'open', left: s.left === Infinity ? null : Math.floor(s.left || 0), next: s.next || null,
+      usedHere: used, tablets: t && t.date === dayKeyOf(now) ? Math.round(t.tablets) : 0, loadedAt: t ? t.at : null,
+      extraUntil: (session.extra && session.extra[session.studentId]) || null,
+    },
+  };
+}));
+
+ipcMain.handle('parent:setAccess', fromUi((type, value) => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  if (!ACCESS_TYPES.includes(type) || !['allow', 'block'].includes(value)) return { error: 'bad' };
+  session.access = { ...(session.access || {}), [type]: value };
+  persist();
+  log.append('access_set', { type, value, studentId: session.studentId });
+  return { ok: true };
+}));
+
+// "30 more minutes" (from now, or from the end of extra time still running), like the tablet's PIN grant.
+ipcMain.handle('parent:moreTime', fromUi(() => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  const sid = session.studentId, now = Date.now();
+  session.extra = { ...(session.extra || {}) };
+  session.extra[sid] = Math.max(now, Number(session.extra[sid]) || 0) + EXTRA_MS;
+  persist();
+  log.append('time_extra', { studentId: sid, until: session.extra[sid] });
+  updateTime(now);
+  return { ok: true, until: session.extra[sid] };
+}));
+
 /** On launch: restore the saved sign-in (refresh token) and child, or show the code screen. */
 async function restoreSession() {
   session = sessions.load();
@@ -759,6 +978,20 @@ app.whenReady().then(() => {
 
   for (const ev of ['suspend', 'lock-screen', 'shutdown']) powerMonitor.on(ev, () => tracker.flush());
 
+  config._timeBlock = () => (ready() && timeNow && !timeNow.allowed ? `time_${timeNow.why}` : null);
+  config._access = (type) => accessOf(type, session && session.access, config);
+  usage = new Usage(path.join(app.getPath('userData'), 'ed22-screentime.json'));
+  setInterval(timeTick, 5000);
+  filterQueue = new F.FilterQueue({
+    file: path.join(app.getPath('userData'), 'ed22-filter-queue.json'),
+    url: config.filterEndpoint,
+    auth: filterToken,
+    resetAuth: () => { filterAuth = { token: null, expiresAt: 0 }; siteAuth = { token: null, expiresAt: 0, uid: '' }; },
+    fetchImpl: (url, opts) => net.fetch(url, opts),
+  });
+  setInterval(() => ready() && filterQueue.flush().catch(() => {}), 5 * 60 * 1000);
+  startImageFilter().catch(() => {});
+
   removeMenu();
   createWindow();
   restoreSession().catch(() => setGate({ step: 'code', busy: false, error: 'Could not start sign-in. Try again.' }));
@@ -790,6 +1023,8 @@ app.on('before-quit', () => {
   stopping = true;
   tracker.stop();
   reporter.stop();
+  if (usage) usage.save();
+  if (guard) guard.stop();
   if (historySync) {
     historySync.stop();
     if (session && session.studentId) historySync.enqueue(session.studentId);

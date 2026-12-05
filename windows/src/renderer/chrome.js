@@ -51,7 +51,15 @@ function render() {
   $('reload').innerHTML = active && active.loading ? '&#10005;' : '&#8635;';
   $('reload').title = active && active.loading ? 'Stop' : 'Reload';
   if (!editingAddress) $('address').value = active ? active.url : '';
+  $('cover').hidden = !state.covered;
+  const tl = $('timeleft');
+  tl.hidden = !state.time;
+  if (state.time) {
+    tl.textContent = state.time.left < 1 ? 'Time is almost up' : `${state.time.left} min left`;
+    tl.classList.toggle('warn', !!state.time.warn);
+  }
 }
+$('coverback').onclick = () => api.coverBack();
 
 api.onState((s) => {
   state = s;
@@ -209,6 +217,8 @@ function pickTab(name) {
   $('t-history').hidden = name !== 'history';
   $('t-stats').hidden = name !== 'stats';
   $('t-child').hidden = name !== 'child';
+  $('t-settings').hidden = name !== 'settings';
+  if (name === 'settings') loadSettings();
   if (name === 'history') loadHistory();
   if (name === 'stats') loadStats();
 }
@@ -278,6 +288,38 @@ async function loadStats() {
   $('s-body').replaceChildren(...parts);
 }
 $('s-days').onchange = loadStats;
+
+const whenText = (ms) => {
+  const d = new Date(ms);
+  const same = d.toDateString() === new Date().toDateString();
+  return (same ? '' : d.toLocaleDateString([], { weekday: 'long' }) + ' ') + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+};
+async function loadSettings() {
+  const r = await api.parent.settings();
+  if (r.error) return showParentSection('pin');
+  for (const sel of document.querySelectorAll('[data-access]')) sel.value = r.access[sel.dataset.access] || 'allow';
+  const t = r.time;
+  const used = `Used today: ${t.usedHere} min on this computer` + (t.tablets ? ` + ${t.tablets} min on tablets` : '') + '.';
+  const why = { window: 'Outside the allowed hours.', limit: 'The daily limit is used up.', app_off: '22 Web is turned off for this child in Ed22.', app_rules: "22 Web's rules in Ed22 don't allow it right now." };
+  let now;
+  if (!t.allowed) now = `${why[t.why] || 'Out of time.'}${t.next ? ' Next: ' + whenText(t.next) + '.' : ''}`;
+  else if (t.why === 'extra') now = `Extra time until ${whenText(t.extraUntil)}.`;
+  else now = t.left === null ? 'No limit right now.' : `${t.left} min left today.`;
+  $('st-now').textContent = `${now} ${used}${t.loadedAt ? '' : ' (Settings not loaded from Ed22 yet.)'}`;
+}
+for (const sel of document.querySelectorAll('[data-access]')) {
+  sel.onchange = async () => {
+    const r = await api.parent.setAccess(sel.dataset.access, sel.value);
+    if (r.error === 'locked') return showParentSection('pin');
+    $('st-msg').textContent = r.ok ? 'Saved. Pages that already have access keep it until they are reloaded.' : 'Could not save.';
+  };
+}
+$('st-more').onclick = async () => {
+  const r = await api.parent.moreTime();
+  if (r.error === 'locked') return showParentSection('pin');
+  $('st-msg').textContent = r.ok ? `30 more minutes, until ${whenText(r.until)}.` : 'Could not add time.';
+  loadSettings();
+};
 
 const leaveWith = async (fn) => {
   const r = await fn();

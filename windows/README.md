@@ -9,6 +9,18 @@
 
 ---
 
+## What's new in 1.2.0
+
+The rules Little Explorer applies on Android tablets now apply inside 22Web on Windows.
+
+- **Screen time.** 22Web reads the child's own Ed22 settings, the same ones Little Explorer uses:
+  - allowed hours and daily minutes from `students/{studentId}.deviceTime` (*Managed device settings* in /me);
+  - the 22 Web App tool rules `students/{studentId}.appAccess["org~ed22~web22"]` (hours, minutes per day, per day of week, or off).
+  The rule code is Little Explorer's own (`src/main/vendor/edDeviceTime.js`, `edRules.js`, copied unchanged). Minutes the child used today on the parent's Little Explorer tablets (`status.deviceTime`) count toward the daily limit. When time is up, every site except ed22.org shows a **Time's up** page with the next time browsing opens; Home still works. A parent can **Give 30 more minutes** in *Parent area → Settings* (PIN). Time counts the same way as the stats (window in front and someone at the keyboard, or sound playing).
+- **Picture filter.** Every 2.5 s, 22Web checks the pictures on the page and the visible page on this computer, with the same model as Android (GantMan NSFW MobileNet v2, converted to ONNX; `model/nsfw.onnx`). Explicit pictures are blurred. When blurring isn't enough (a background image, a video, a canvas), the page is covered and its media paused, with a **Go back** button. Each flag is sent to `/project/mobile/cloud/filterCheck` in the Android report shape, tagged with the studentId: page and picture addresses plus scores, **never pixels**, at most 30 an hour. Reports are queued while offline.
+- **Camera, microphone and location.** In *Parent area → Settings* a parent can allow or block each one separately for web pages. All three default to **Allow**. A blocked request is denied. IT can set the defaults with `cameraAccess`, `microphoneAccess` and `locationAccess` (`"allow"` / `"block"`).
+- **Mixed content** (http pictures, scripts or frames on an https page) is blocked, as on Android.
+
 ## What's new in 1.1.3
 
 - **Simpler toolbar.** The green Ed22 Protected button and its *Your time today* side panel are gone. The Parent button is now a shield + **Ed22**; it opens the same PIN-gated parent area.
@@ -50,8 +62,8 @@ ED22_CONFIG=./config/22web.example.json npm start
 
 **On any Windows PC:** install [Node.js](https://nodejs.org) 20 or later, then double-click `build-windows.bat`. It installs the build tools, runs the tests, and puts these files in `dist\`:
 
-- `22Web-Setup-1.1.3.exe`, an installer that installs for all users (use this for school deployment)
-- `22Web-1.1.3-portable.exe`, a single file that runs without installing (useful for testing)
+- `22Web-Setup-1.2.0.exe`, an installer that installs for all users (use this for school deployment)
+- `22Web-1.2.0-portable.exe`, a single file that runs without installing (useful for testing)
 
 **On GitHub (no local setup):** push this folder to a GitHub repository. The workflow in `.github/workflows/build-windows.yml` builds both .exe files on every push to `main`, or when you run it by hand from the Actions tab. Download them from the run's **Artifacts** section.
 
@@ -69,6 +81,18 @@ The .exe files are not code-signed, so Windows SmartScreen will warn the first t
 3. Use OS or MDM policy to make 22Web the only browser students can launch (block or remove Chrome, Edge, Safari and Firefox for student accounts). Without this, a student can simply use another browser.
 4. Give students **standard (non-admin)** accounts.
 
+### Making 22Web the only browser on a Windows PC
+
+22Web's rules only work if the child can't open another browser. On the child's PC:
+
+1. **Give the child a standard account.** *Settings → Accounts → Other users (Family) → Add account*. Leave it as **Standard User**, never Administrator. Keep the parent/admin account password to yourself. A standard account can't uninstall 22Web or change its settings in `%ProgramData%`.
+2. **Install 22Web for all users** (`22Web-Setup-1.2.0.exe`, from the admin account).
+3. **Block the other browsers.** Pick one:
+   - **Kiosk / Assigned Access (strongest, single app).** *Settings → Accounts → Other users → Set up a kiosk*, choose the child's account and **22Web**. The account then runs only 22Web, full screen. For more than one app, use a multi-app Assigned Access profile (Intune, or `Set-AssignedAccess`/XML on Windows Pro/Enterprise/Education) that lists 22Web and leaves out Edge, Chrome and Firefox.
+   - **Microsoft Family Safety (home PCs).** Add the child as a family member at family.microsoft.com. Under *Content filters → Apps and games*, block Chrome, Firefox and any other browser the child might install, and allow 22Web. Edge can't be blocked as an app; with Family Safety on, turn on *Filter inappropriate websites* and *Only use allowed websites* with no allowed sites, which leaves Edge with nothing to open.
+   - **School PCs:** AppLocker or Intune/WDAC app control rules that allow 22Web and deny `msedge.exe`, `chrome.exe`, `firefox.exe` for student accounts.
+4. **Optional:** remove Edge from the child's taskbar and Start, and turn off *Settings → Privacy → Camera/Microphone/Location* for desktop apps you don't use (22Web still follows the parent's choice in its own settings).
+
 ## How it works
 
 ```
@@ -81,6 +105,11 @@ src/main/
   policy.js      URL blocking, SafeSearch, YouTube restrict, downloads, permissions
   config.js      managed config loading
   keystore.js    log key protected by the OS keychain (safeStorage)
+  screentime.js  screen time: Ed22 settings → allowed or not, using vendor/ (Little Explorer's rule code)
+  imagefilter.js picture-filter decisions, flag reports, rate limit, offline queue
+  imageguard.js  picture filter: page scan, capture, ONNX model, blur / cover
+  filter_scan.js page-side scanner (same as Android's)
+model/nsfw.onnx  GantMan nsfw_model 1.2.0 mobilenet_v2_140_224 (MIT), tflite → ONNX with tflite2onnx
 src/renderer/    browser UI (tabs, address bar, Ed22 parent area), blocked page
 ```
 
@@ -159,6 +188,11 @@ Payload (abridged):
 | `categoryOverrides` | `{}` | Re-categorise domains for your school |
 | `blockDownloads` / `blockedDownloadExtensions` | executables blocked | Download control |
 | `allowDevTools` | `false` | DevTools and view-source shortcuts disabled |
+| `cameraAccess` / `microphoneAccess` / `locationAccess` | `"allow"` | Default for each; a parent's choice in the Parent area wins |
+| `imageFilterEnabled` | `true` | Picture filter on or off |
+| `filterBlurThreshold` | `0.8` | Explicit (porn + hentai) score that blurs |
+| `filterReportThreshold` / `filterSuggestiveThreshold` | `0.5` / `0.85` | Explicit, or suggestive (sexy), score that is reported to Ed22 without blurring |
+| `filterScanIntervalMs` | `2500` | How often pages are checked (1000–30000) |
 
 Built in and always on: no incognito or guest mode, and no `<webview>`. Pages can't launch external apps. `file://` and other non-web schemes are blocked. Popups open as normal, tracked tabs. Only one instance can run, and launching with `--remote-debugging-port` is refused.
 

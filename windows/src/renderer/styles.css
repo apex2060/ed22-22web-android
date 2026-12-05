@@ -104,3 +104,16 @@ table.stats td.n, table.stats th.n { text-align: right; }
 #codeform > button, #pinform > button { flex: none; }
 #gatecard { overflow-x: hidden; }
 #gate .fine, #parent .fine { padding-left: 0; }
+/* picture-filter cover (over the page, under the toolbar) */
+#cover { position: fixed; inset: 86px 0 0 0; background: #1d2433; display: grid; place-items: center; z-index: 15; }
+#cover[hidden] { display: none; }
+.covercard { max-width: 420px; padding: 32px; background: var(--surface); border-radius: 14px; text-align: center; }
+.covercard h1 { font-size: 20px; margin: 12px 0 8px; }
+.covercard .shield { display: block; margin: 0 auto; width: 32px; height: 38px; }
+/* screen time left (only when a limit applies) */
+.timeleft { flex: none; font-size: 12px; color: var(--muted); padding: 0 6px; white-space: nowrap; }
+.timeleft[hidden] { display: none; }
+.timeleft.warn { color: #b3261e; font-weight: 600; }
+.access { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
+.access label { display: flex; justify-content: space-between; align-items: center; max-width: 280px; }
+.access select { height: 30px; border: 1px solid var(--line); border-radius: 8px; padding: 0 8px; font: inherit; background: var(--surface); color: var(--ink); }

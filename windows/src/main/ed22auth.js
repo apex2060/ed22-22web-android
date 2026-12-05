@@ -256,6 +256,54 @@ class Ed22Client {
     return pin === undefined ? null : pin;
   }
 
+
+  /**
+   * The child's screen-time settings, as /me saves them: students/{sid}.deviceTime and .appAccess (the 22 Web App tool's entry is
+   * picked by screentime.settingsOf). Throws AuthError.
+   */
+  async getStudentRules(idToken, studentId) {
+    const sid = String(studentId || '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(sid)) throw new AuthError('No child chosen.', 'invalid');
+    const { res, body } = await this._json(`${this._docs()}/students/${encodeURIComponent(sid)}?mask.fieldPaths=deviceTime&mask.fieldPaths=appAccess`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (res.status === 401 || res.status === 403) throw new AuthError('This sign-in is not allowed to read the child.', 'denied');
+    if (res.status === 404) return {};
+    if (!res.ok || !body) throw new AuthError('Could not load screen time.', 'network');
+    return fsFields(body.fields || {});
+  }
+
+  /**
+   * The parent's Little Explorer tablets, the query /me uses (appTools.devices): share/library/myItems where
+   * realBoxId == 'explorerDevices' and _readIds array-contains uid. Only status.deviceTime (minutes per child per day) is read.
+   */
+  async listTablets(idToken, uid) {
+    uid = uidFromIdToken(idToken) || uid;
+    const q = {
+      structuredQuery: {
+        select: { fields: [{ fieldPath: 'status.deviceTime' }, { fieldPath: 'type' }] },
+        from: [{ collectionId: 'myItems' }],
+        where: {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'realBoxId' }, op: 'EQUAL', value: { stringValue: 'explorerDevices' } } },
+              { fieldFilter: { field: { fieldPath: '_readIds' }, op: 'ARRAY_CONTAINS', value: { stringValue: uid } } },
+            ],
+          },
+        },
+      },
+    };
+    const { res, body } = await this._json(`${this._docs()}/share/library:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify(q),
+    });
+    const rows = Array.isArray(body) ? body : body ? [body] : [];
+    if (!res.ok || rows.some((r) => r && r.error)) throw new AuthError('Could not load the tablets.', res.status === 403 ? 'denied' : 'network');
+    return rows.filter((r) => r && r.document).map((r) => fsDoc(r.document)).filter((d) => d.type === 'explorerDevices');
+  }
+
   /** Signed-in account email (Identity Toolkit accounts:lookup). Never logs the token. */
   async lookupAccount(idToken) {
     const { res, body } = await this._json(`${IDTK}/accounts:lookup?key=${encodeURIComponent(this.apiKey)}`, {

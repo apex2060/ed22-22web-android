@@ -18,7 +18,7 @@
     <h1>This page isn't available at school</h1>
     <p><code id="host"></code></p>
     <p id="why">Your school's Ed22 settings don't allow this site.</p>
-    <p>If you need it for class, ask your teacher to request access.</p>
+    <p id="hint">If you need it for class, ask your teacher to request access.</p>
   </div>
   <script>
     const q = new URLSearchParams(location.search);
@@ -30,7 +30,21 @@
       not_on_allowlist: "Only sites approved by your school can be opened in 22Web.",
       scheme_not_allowed: "This type of address can't be opened in 22Web.",
       parent_page: "This is a parent page. Parents can use the Parent button in 22Web for account and history.",
+      time_window: "It's outside your screen-time hours. Ed22 pages (Home) still work.",
+      time_limit: "You've used all your screen time for today. Ed22 pages (Home) still work.",
+      time_app_off: "22Web is turned off for you right now. Ed22 pages (Home) still work.",
+      time_app_rules: "22Web isn't allowed right now. Ed22 pages (Home) still work.",
     };
+    if (r.startsWith('time_')) {
+      document.title = "Time's up";
+      document.querySelector('h1').textContent = "Time's up";
+      document.getElementById('hint').textContent = 'A parent can give more time in the Parent area (Ed22 button).';
+      const n = Number(q.get('n'));
+      if (n > 0) {
+        const d = new Date(n), same = d.toDateString() === new Date().toDateString();
+        document.getElementById('hint').textContent = 'You can browse again ' + (same ? 'at ' : d.toLocaleDateString([], { weekday: 'long' }) + ' at ') + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '. ' + document.getElementById('hint').textContent;
+      }
+    }
     if (reasons[r]) document.getElementById('why').textContent = reasons[r];
     else if (r.startsWith('blocked_category:')) document.getElementById('why').textContent = "Sites in this category are turned off by your school.";
   </script>

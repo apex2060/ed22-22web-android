@@ -43,6 +43,11 @@ function blockReason(url, config) {
   // This must run before alwaysAllowHosts, which would otherwise let us.ed22.org/me through.
   // Home (/browser) and other ed22 paths stay allowed.
   if (isEd22Host(host) && isParentMePath(u.pathname)) return 'parent_page';
+  // Out of screen time: everything but ed22.org (Home /browser included) waits, like the tablet.
+  if (!isEd22Host(host) && typeof config._timeBlock === 'function') {
+    const t = config._timeBlock();
+    if (t) return t;
+  }
   if ((config.alwaysAllowHosts || []).some((p) => matchesHost(host, p))) return null;
   if (config.allowlistOnly && !(config.allowedHosts || []).some((p) => matchesHost(host, p))) return 'not_on_allowlist';
   if ((config.blockedHosts || []).some((p) => matchesHost(host, p))) return 'blocked_host';
@@ -100,6 +105,8 @@ const YT_HOSTS = ['youtube.com', 'm.youtube.com', 'youtubei.googleapis.com', 'yo
  */
 function applyPolicies(ses, config, hooks) {
   ses.webRequest.onBeforeRequest((details, cb) => {
+    // No mixed content (Android: MIXED_CONTENT_NEVER_ALLOW): an https page loads nothing over plain http.
+    if (details.resourceType !== 'mainFrame' && /^http:/i.test(details.url) && isHttpsPage(details)) return cb({ cancel: true });
     if (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame') {
       const reason = blockReason(details.url, config);
       if (reason) {
@@ -135,10 +142,48 @@ function applyPolicies(ses, config, hooks) {
     item.once('done', (_e, state) => hooks.onDownload({ ...info, state }));
   });
 
-  // Never let pages launch outside applications; everything else follows Chromium defaults.
-  ses.setPermissionRequestHandler((_wc, permission, cb) => {
-    cb(!['openExternal'].includes(permission) && !(config.deniedPermissions || []).includes(permission));
-  });
+  // Never let pages launch outside applications. Camera, microphone and location follow the parent's setting
+  // (allow by default); everything else follows Chromium defaults.
+  const allowed = (permission, mediaTypes) => {
+    if (permission === 'openExternal' || (config.deniedPermissions || []).includes(permission)) return false;
+    const access = typeof config._access === 'function' ? config._access : () => 'allow';
+    for (const type of deviceTypes(permission, mediaTypes)) if (access(type) === 'block') return false;
+    return true;
+  };
+  ses.setPermissionRequestHandler((_wc, permission, cb, details) => cb(allowed(permission, (details && details.mediaTypes) || ['audio', 'video'])));
+  ses.setPermissionCheckHandler((_wc, permission, _origin, details) => allowed(permission, details && details.mediaType ? [details.mediaType] : ['audio', 'video']));
 }
 
-module.exports = { applyPolicies, blockReason, sanitizeUrlForLog, safeSearchRedirect, hostOf, matchesHost, isEd22Host, isParentMePath };
+/** 'camera' | 'microphone' | 'location' a permission request touches. */
+function deviceTypes(permission, mediaTypes) {
+  if (permission === 'geolocation') return ['location'];
+  if (permission !== 'media') return [];
+  const out = [];
+  const m = Array.isArray(mediaTypes) ? mediaTypes : [];
+  if (m.includes('video')) out.push('camera');
+  if (m.includes('audio')) out.push('microphone');
+  return out;
+}
+
+/** True when the request comes from an https page (its frame, else the tab). */
+function isHttpsPage(details) {
+  try {
+    const f = details.frame && details.frame.url;
+    if (f) return /^https:/i.test(f);
+    const wc = details.webContents;
+    return !!wc && /^https:/i.test(wc.getURL());
+  } catch {
+    return false;
+  }
+}
+
+const ACCESS_TYPES = ['camera', 'microphone', 'location'];
+/** 'allow' | 'block' for a device type: the parent's choice on this computer, else the managed config, else allow. */
+function accessOf(type, parentChoice, config) {
+  const ok = (v) => v === 'allow' || v === 'block';
+  if (parentChoice && ok(parentChoice[type])) return parentChoice[type];
+  const k = { camera: 'cameraAccess', microphone: 'microphoneAccess', location: 'locationAccess' }[type];
+  return config && ok(config[k]) ? config[k] : 'allow';
+}
+
+module.exports = { deviceTypes, accessOf, ACCESS_TYPES, isHttpsPage, applyPolicies, blockReason, sanitizeUrlForLog, safeSearchRedirect, hostOf, matchesHost, isEd22Host, isParentMePath };

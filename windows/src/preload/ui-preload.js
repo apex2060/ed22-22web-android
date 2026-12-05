@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('ed22', {
   stop: () => ipcRenderer.send('nav:stop'),
   home: () => ipcRenderer.send('nav:home'),
   setPanel: (open) => ipcRenderer.send('ui:panel', open),
+  coverBack: () => ipcRenderer.send('cover:back'),
   onState: (cb) => ipcRenderer.on('tabs:state', (_e, s) => cb(s)),
   onFocusAddress: (cb) => ipcRenderer.on('ui:focus-address', () => cb()),
 
@@ -34,5 +35,8 @@ contextBridge.exposeInMainWorld('ed22', {
     stats: (q) => ipcRenderer.invoke('parent:stats', q || {}),
     switchChild: () => ipcRenderer.invoke('parent:switchChild'),
     signOut: () => ipcRenderer.invoke('parent:signOut'),
+    settings: () => ipcRenderer.invoke('parent:settings'),
+    setAccess: (type, value) => ipcRenderer.invoke('parent:setAccess', String(type || ''), String(value || '')),
+    moreTime: () => ipcRenderer.invoke('parent:moreTime'),
   },
 });

@@ -48,6 +48,19 @@ const DEFAULTS = Object.freeze({
   blockDownloads: false,
   blockedDownloadExtensions: ['exe', 'msi', 'bat', 'cmd', 'scr', 'ps1', 'vbs', 'dmg', 'pkg', 'apk'],
   deniedPermissions: [],
+  // Camera, microphone and location for web pages: 'allow' | 'block' each (default allow). The parent can change each one
+  // in the Parent area (PIN) on this computer; that choice wins over these defaults.
+  cameraAccess: 'allow',
+  microphoneAccess: 'allow',
+  locationAccess: 'allow',
+
+  // On-device picture filter (same model and thresholds as 22 Web for Android)
+  imageFilterEnabled: true,
+  filterBlurThreshold: 0.8, // explicit >= this: blurred + reported
+  filterReportThreshold: 0.5, // explicit >= this: reported
+  filterSuggestiveThreshold: 0.85, // "sexy" >= this: reported
+  filterScanIntervalMs: 2500,
+  filterEndpoint: 'https://us.ed22.org/project/mobile/cloud/filterCheck',
 
   allowDevTools: false,
   logDir: '', // empty = <userData>/ed22-secure-log
@@ -78,6 +91,7 @@ function loadConfig() {
   const cfg = { ...DEFAULTS, ...managed };
   cfg.retentionDays = Math.max(1, Number(cfg.retentionDays) || DEFAULTS.retentionDays);
   cfg.historyRetentionDays = Math.max(1, Number(cfg.historyRetentionDays) || DEFAULTS.historyRetentionDays);
+  cfg.filterScanIntervalMs = Math.min(30000, Math.max(1000, Number(cfg.filterScanIntervalMs) || DEFAULTS.filterScanIntervalMs));
   cfg.homepage = HOME_URL;
   // The home page and the Ed22 sites must always load, whatever the block lists say.
   cfg.alwaysAllowHosts = [...new Set([...(Array.isArray(cfg.alwaysAllowHosts) ? cfg.alwaysAllowHosts : []), 'ed22.org'])];

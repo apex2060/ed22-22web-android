@@ -20,7 +20,18 @@
       <form id="addressform">
         <input id="address" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address" />
       </form>
+      <span id="timeleft" class="timeleft" hidden></span>
       <button id="parentbtn" class="pill plain" title="Parent area: history, stats, switch child, sign out (parent PIN)" aria-label="Ed22 parent area"><span class="shield" aria-hidden="true"></span> Ed22</button>
+    </div>
+  </div>
+
+  <!-- Picture filter cover: explicit content that couldn't be blurred on its own -->
+  <div id="cover" hidden>
+    <div class="covercard">
+      <span class="shield big" aria-hidden="true"></span>
+      <h1>This page was covered</h1>
+      <p class="fine">22Web found pictures or video here that aren't OK for school.</p>
+      <button id="coverback" class="primary">Go back</button>
     </div>
   </div>
 
@@ -49,6 +60,7 @@
         <div class="tabsrow" role="tablist">
           <button class="subtab active" data-tab="history">History</button>
           <button class="subtab" data-tab="stats">Stats</button>
+          <button class="subtab" data-tab="settings">Settings</button>
           <button class="subtab" data-tab="child">Child &amp; account</button>
         </div>
         <div id="t-history">
@@ -71,6 +83,20 @@
             </select>
           </div>
           <div id="s-body"></div>
+        </div>
+        <div id="t-settings" hidden>
+          <h3>Screen time</h3>
+          <p class="fine" id="st-now"></p>
+          <p class="fine">Hours and daily limits come from this child's Ed22 settings (Tools &rsaquo; Managed device settings), the same ones Little Explorer uses.</p>
+          <button id="st-more" class="plainbtn">Give 30 more minutes</button>
+          <h3>Camera, microphone and location</h3>
+          <p class="fine">Whether web pages in 22Web may ask to use them on this computer.</p>
+          <div class="access">
+            <label>Camera <select data-access="camera"><option value="allow">Allow</option><option value="block">Block</option></select></label>
+            <label>Microphone <select data-access="microphone"><option value="allow">Allow</option><option value="block">Block</option></select></label>
+            <label>Location <select data-access="location"><option value="allow">Allow</option><option value="block">Block</option></select></label>
+          </div>
+          <p id="st-msg" class="fine" role="status"></p>
         </div>
         <div id="t-child" hidden>
           <p class="fine">Switching child or signing out closes every tab and clears the browser's cookies and cache.</p>
