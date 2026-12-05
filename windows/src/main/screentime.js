@@ -1,0 +1,111 @@
+'use strict';
+/**
+ * Screen time for the chosen child, from the same Ed22 data Little Explorer uses (Ryan t827u/t828u):
+ *
+ *   students/{sid}.deviceTime = {windows: [{days?, start, end}], limits: [{days?, minutes}]}  allowed hours + most minutes a day
+ *   students/{sid}.appAccess['org~ed22~web22'] = {package, rules: [{days?, start?, end?, minutesPerDay?}], off?}  the 22 Web App tool
+ *
+ * Decided by Ed22's own rule code (vendor/edDeviceTime.js, vendor/edRules.js), the same code /me and the tablets use.
+ * - Minutes used = active 22 Web time on this computer (see Usage) + today's minutes on the parent's tablets (their
+ *   status.deviceTime, what /me compiles into `elsewhere`).
+ * - "30 more minutes" = a parent's PIN grant on this computer (like the tablet's PIN grant); the time still counts as used.
+ * - The 22 Web App tool: Turned off = blocked; its rules (days, a window, minutes a day) apply; no entry = no extra rule
+ *   (the parent installed 22 Web on this computer).
+ * Pure: the time, settings and usage are passed in.
+ */
+const fs = require('fs');
+const path = require('path');
+const DT = require('./vendor/edDeviceTime');
+const R = require('./vendor/edRules');
+
+const PKG = 'org.ed22.web22';
+const APP_KEY = PKG.replace(/\./g, '~');
+const EXTRA_MS = DT.EXTRA_MS;
+const KEEP_MS = 8 * 86400000;
+
+/** The child's settings as stored: {deviceTime, app} (app = the 22 Web appAccess entry or null). */
+function settingsOf(student) {
+  const s = student || {};
+  const t = s.deviceTime && typeof s.deviceTime === 'object' ? s.deviceTime : {};
+  const a = s.appAccess && typeof s.appAccess === 'object' ? s.appAccess[APP_KEY] : null;
+  return {
+    deviceTime: { windows: Array.isArray(t.windows) ? t.windows : [], limits: Array.isArray(t.limits) ? t.limits : [] },
+    app: a && typeof a === 'object' && (!a.package || a.package === PKG) ? { off: a.off === true, rules: Array.isArray(a.rules) ? a.rules : [] } : null,
+  };
+}
+
+/** Active-time chunks per child: {sid: [[fromMs, toMs], ...]} kept 8 days. */
+class Usage {
+  constructor(file) {
+    this.file = file;
+    this.chunks = {};
+    try {
+      const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (j && typeof j.chunks === 'object') this.chunks = j.chunks;
+    } catch { /* first run */ }
+  }
+
+  /** Count [now - ms, now) for sid (extends the last chunk when it touches). */
+  add(sid, now, ms) {
+    if (!sid || !(ms > 0)) return;
+    const list = (this.chunks[sid] = this.chunks[sid] || []);
+    const from = now - ms;
+    const last = list[list.length - 1];
+    if (last && from - last[1] <= 1500 && now >= last[1]) last[1] = now;
+    else list.push([from, now]);
+    const cut = now - KEEP_MS;
+    while (list.length && list[0][1] < cut) list.shift();
+  }
+
+  /** Minutes sid used in [from, to). */
+  minutes(sid, from, to) {
+    let ms = 0;
+    for (const [a, b] of this.chunks[sid] || []) ms += Math.max(0, Math.min(b, to) - Math.max(a, from));
+    return ms / 60000;
+  }
+
+  save() {
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.writeFileSync(this.file, JSON.stringify({ v: 1, chunks: this.chunks }), { mode: 0o600 });
+    } catch { /* best effort */ }
+  }
+}
+
+const startOfDay = (ms) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+
+/**
+ * {allowed, why, left (minutes, Infinity = no limit), next (ms when blocked), warn}
+ * why: 'open' | 'ok' | 'extra' (allowed) or 'window' | 'limit' (screen time) | 'app_off' | 'app_rules' (the 22 Web App tool).
+ */
+function timeState({ settings, sid, now, usage, elsewhereMinutes = 0, extraUntil = 0 }) {
+  const s = settings || settingsOf(null);
+  const day = startOfDay(now);
+  const here = usage ? usage.minutes(sid, day, now) : 0;
+  const dt = { students: { [sid]: s.deviceTime }, elsewhere: { [sid]: { date: DT.dayKey(now), minutes: elsewhereMinutes } } };
+  const d = DT.forStudent(dt, new Date(now), sid, here, extraUntil || null);
+  if (!d.allowed) return { allowed: false, why: d.why, left: 0, next: d.next || null, warn: false };
+  if (s.app && d.why !== 'extra') {
+    if (s.app.off) return { allowed: false, why: 'app_off', left: 0, next: null, warn: false };
+    // as /me compiles it for one child: rules [] = one "always" rule
+    const entry = { package: PKG, until: null, rules: s.app.rules.length ? s.app.rules : [{}] };
+    const used = (_pkg, _sid, from, to) => (usage ? usage.minutes(sid, from, to) : 0);
+    const a = R.state(entry, new Date(now), sid, used);
+    if (!a.allowed) return { allowed: false, why: 'app_rules', left: 0, next: null, warn: false };
+    if (a.left < d.left) return { allowed: true, why: d.why, left: a.left, next: null, warn: a.left <= DT.WARN };
+  }
+  return { allowed: true, why: d.why, left: d.left, next: null, warn: !!d.warn };
+}
+
+/** Today's minutes for sid on the parent's tablets: status.deviceTime[YYYY-MM-DD][sid] = seconds. */
+function tabletMinutes(devices, sid, now) {
+  const date = DT.dayKey(now);
+  let sec = 0;
+  for (const d of devices || []) {
+    const v = d && d.status && d.status.deviceTime && d.status.deviceTime[date] && d.status.deviceTime[date][sid];
+    if (Number(v) > 0) sec += Number(v);
+  }
+  return sec / 60;
+}
+
+module.exports = { settingsOf, Usage, timeState, tabletMinutes, PKG, APP_KEY, EXTRA_MS };

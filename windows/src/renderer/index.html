@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'" />
+  <title>22Web</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="chrome">
+    <div id="tabstrip">
+      <div id="tabs" role="tablist"></div>
+      <button id="newtab" class="icon" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
+    </div>
+    <div id="toolbar">
+      <button id="back" class="icon" title="Back" aria-label="Back">&#8592;</button>
+      <button id="forward" class="icon" title="Forward" aria-label="Forward">&#8594;</button>
+      <button id="reload" class="icon" title="Reload" aria-label="Reload">&#8635;</button>
+      <button id="home" class="icon" title="Home" aria-label="Home">&#8962;</button>
+      <form id="addressform">
+        <input id="address" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address" />
+      </form>
+      <span id="timeleft" class="timeleft" hidden></span>
+      <button id="parentbtn" class="pill plain" title="Parent area: history, stats, switch child, sign out (parent PIN)" aria-label="Ed22 parent area"><span class="shield" aria-hidden="true"></span> Ed22</button>
+    </div>
+  </div>
+
+  <!-- Picture filter cover: explicit content that couldn't be blurred on its own -->
+  <div id="cover" hidden>
+    <div class="covercard">
+      <span class="shield big" aria-hidden="true"></span>
+      <h1>This page was covered</h1>
+      <p class="fine">22Web found pictures or video here that aren't OK for school.</p>
+      <button id="coverback" class="primary">Go back</button>
+    </div>
+  </div>
+
+  <!-- Parent area: parent PIN first, then history / stats / switch child / sign out -->
+  <div id="parent" hidden>
+    <div id="parentcard" role="dialog" aria-labelledby="parenttitle">
+      <div class="panelhead">
+        <h2 id="parenttitle">Parent area</h2>
+        <button id="closeparent" class="icon" aria-label="Close">&#10005;</button>
+      </div>
+      <p class="fine" id="p-account"></p>
+      <section id="p-pin">
+        <p class="fine">Enter the parent PIN (the same one used on Ed22).</p>
+        <form id="pinform">
+          <input id="pininput" type="password" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="Parent PIN" />
+          <button class="primary" type="submit">Unlock</button>
+        </form>
+        <p id="pinerr" class="err" role="alert"></p>
+        <div id="nopinactions" hidden>
+          <button id="np-switch" class="plainbtn">Switch child</button>
+          <button id="np-signout" class="plainbtn">Sign out</button>
+        </div>
+      </section>
+      <section id="p-main" hidden>
+        <p class="fine" id="p-who"></p>
+        <div class="tabsrow" role="tablist">
+          <button class="subtab active" data-tab="history">History</button>
+          <button class="subtab" data-tab="stats">Stats</button>
+          <button class="subtab" data-tab="settings">Settings</button>
+          <button class="subtab" data-tab="child">Child &amp; account</button>
+        </div>
+        <div id="t-history">
+          <div class="filters">
+            <select id="h-range" aria-label="Day">
+              <option value="">Recent</option>
+            </select>
+            <input id="h-text" type="search" placeholder="Search address or title" aria-label="Search history" />
+          </div>
+          <div id="h-rows" class="rows"></div>
+          <p id="h-note" class="fine"></p>
+        </div>
+        <div id="t-stats" hidden>
+          <div class="filters">
+            <select id="s-days" aria-label="Period">
+              <option value="1">Today</option>
+              <option value="7" selected>Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+          </div>
+          <div id="s-body"></div>
+        </div>
+        <div id="t-settings" hidden>
+          <h3>Screen time</h3>
+          <p class="fine" id="st-now"></p>
+          <p class="fine">Hours and daily limits come from this child's Ed22 settings (Tools &rsaquo; Managed device settings), the same ones Little Explorer uses.</p>
+          <button id="st-more" class="plainbtn">Give 30 more minutes</button>
+          <h3>Camera, microphone and location</h3>
+          <p class="fine">Whether web pages in 22Web may ask to use them on this computer.</p>
+          <div class="access">
+            <label>Camera <select data-access="camera"><option value="allow">Allow</option><option value="block">Block</option></select></label>
+            <label>Microphone <select data-access="microphone"><option value="allow">Allow</option><option value="block">Block</option></select></label>
+            <label>Location <select data-access="location"><option value="allow">Allow</option><option value="block">Block</option></select></label>
+          </div>
+          <p id="st-msg" class="fine" role="status"></p>
+        </div>
+        <div id="t-child" hidden>
+          <p class="fine">Switching child or signing out closes every tab and clears the browser's cookies and cache.</p>
+          <button id="p-switch" class="plainbtn">Switch child</button>
+          <button id="p-signout" class="plainbtn danger">Sign out</button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Sign-in gate: nothing else is usable until a Quick Connect code is accepted and a child is chosen -->
+  <div id="gate" hidden>
+    <div id="gatecard">
+      <div class="logo"><span class="shield big" aria-hidden="true"></span> 22Web</div>
+      <section id="g-loading"><p class="fine">Starting&hellip;</p></section>
+      <section id="g-code" hidden>
+        <h1>Connect to Ed22</h1>
+        <p class="fine">Enter the 6-digit Quick Connect code from your parent's Ed22 account. A parent can make one on another signed-in device.</p>
+        <form id="codeform">
+          <input id="codeinput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" spellcheck="false" placeholder="000000" aria-label="Quick Connect code" />
+          <button id="codego" class="primary" type="submit">Connect</button>
+        </form>
+        <p id="codeerr" class="err" role="alert"></p>
+      </section>
+      <section id="g-children" hidden>
+        <h1>Who is using 22Web?</h1>
+        <div id="kids" class="kids"></div>
+        <p id="kidserr" class="err" role="alert"></p>
+        <div class="gateactions">
+          <button id="kidsretry" class="plainbtn" hidden>Try again</button>
+          <button id="gsignout" class="plainbtn">Use a different code</button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="chrome.js"></script>
+</body>
+</html>

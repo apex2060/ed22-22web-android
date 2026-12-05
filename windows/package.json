@@ -1,0 +1,85 @@
+{
+  "name": "ed22-22web",
+  "productName": "22Web",
+  "version": "1.2.0",
+  "description": "22Web \u2014 Ed22's moderated, Chromium-based school browser",
+  "main": "src/main/main.js",
+  "license": "UNLICENSED",
+  "private": true,
+  "author": "Ed22",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "org.ed22.22web",
+    "productName": "22Web",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "artifactName": "22Web-${version}-${arch}-${target}.${ext}",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v3/linux/**",
+        "!node_modules/onnxruntime-node/bin/napi-v3/darwin/**",
+        "!node_modules/onnxruntime-node/bin/napi-v3/win32/arm64/**"
+      ]
+    },
+    "nsis": {
+      "perMachine": true,
+      "oneClick": false,
+      "allowElevation": true,
+      "artifactName": "22Web-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "pkg"
+      ],
+      "category": "public.app-category.education",
+      "hardenedRuntime": true
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Education"
+    },
+    "portable": {
+      "artifactName": "22Web-${version}-portable.${ext}"
+    },
+    "directories": {
+      "output": "dist"
+    },
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/bin/**"
+    ],
+    "extraResources": [
+      {
+        "from": "model/nsfw.onnx",
+        "to": "model/nsfw.onnx"
+      }
+    ]
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  },
+  "dependencies": {
+    "onnxruntime-node": "1.20.1"
+  }
+}
