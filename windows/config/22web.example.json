@@ -1,0 +1,29 @@
+{
+  "reportEndpoint": "https://us.ed22.org/project/me/cloud/security",
+  "deviceToken": "REPLACE-WITH-PER-DEVICE-TOKEN",
+  "deviceId": "LAB-CHROMEBOOK-0412",
+  "schoolId": "ED22-AZ-001",
+  "studentId": "",
+
+  "homepage": "https://www.google.com",
+  "searchUrl": "https://www.google.com/search?q=%s",
+
+  "retentionDays": 183,
+  "idleThresholdSec": 60,
+  "logFullUrl": false,
+  "logPageTitles": false,
+
+  "enforceSafeSearch": true,
+  "youtubeRestrict": "Moderate",
+  "allowlistOnly": false,
+  "allowedHosts": [],
+  "alwaysAllowHosts": ["ed22.org"],
+  "blockedHosts": ["example-bad-site.com"],
+  "blockedCategories": [],
+  "categoryOverrides": { "youtube.com": "video", "chess.com": "education" },
+  "blockDownloads": false,
+  "blockedDownloadExtensions": ["exe", "msi", "bat", "cmd", "scr", "ps1", "vbs", "dmg", "pkg", "apk"],
+
+  "allowDevTools": false,
+  "logDir": ""
+}

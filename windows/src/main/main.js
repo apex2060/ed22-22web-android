@@ -1,0 +1,804 @@
+'use strict';
+/**
+ * 22Web — Ed22's moderated school browser (Chromium via Electron).
+ */
+const {
+  app, BaseWindow, WebContentsView, ipcMain, session: electronSession, powerMonitor, safeStorage, net, protocol, Menu,
+} = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { pathToFileURL } = require('url');
+
+const { loadConfig, HOME_URL } = require('./config');
+const { SecureLog } = require('./securelog');
+const { Categorizer } = require('./categories');
+const { Tracker } = require('./tracker');
+const { Reporter } = require('./reporter');
+const { applyPolicies, sanitizeUrlForLog, hostOf, blockReason } = require('./policy');
+const { loadOrCreateKey } = require('./keystore');
+const { Ed22Client, AuthError, uidFromIdToken } = require('./ed22auth');
+const { SessionStore } = require('./session');
+const { HistoryStore } = require('./history');
+const { HistorySync } = require('./historySync');
+const pinlib = require('./parentpin');
+const crypto = require('crypto');
+
+const UI_HEIGHT = 86;
+const PARTITION = 'persist:22web';
+const PAGES_DIR = path.join(__dirname, '..', 'renderer', 'pages');
+
+app.setName('22Web');
+protocol.registerSchemesAsPrivileged([{ scheme: 'ed22', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
+// 22Web has no incognito/guest mode at all. Refuse to start with remote debugging enabled.
+if (app.commandLine.hasSwitch('remote-debugging-port')) app.exit(1);
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+}
+
+let config, configSource, log, categorizer, tracker, reporter, keyProtection;
+let client, sessions, history, historySync;
+// Sign-in state. Nothing but the gate is shown until step === 'ready' (code accepted AND a child chosen).
+//   session = { uid, refreshToken, studentId, studentName, pin, lock }   tokens = { idToken, expiresAt }
+let session = null;
+let tokens = null;
+let gate = { step: 'loading', busy: false, error: '', children: [] };
+let parentUnlock = { until: 0, level: 'none' }; // 'full' (PIN ok) | 'nopin' (parent has no PIN set: switch/sign-out only)
+const PARENT_WINDOW_MS = 5 * 60 * 1000;
+const ready = () => gate.step === 'ready' && !!(session && session.studentId);
+const currentStudent = () => (ready() ? session.studentId : null);
+let win = null;
+let uiView = null;
+let panelOpen = false;
+const tabs = new Map(); // id -> {id, view, lastLogged}
+let activeTabId = null;
+let nextTabId = 1;
+let installId = '';
+// In-memory custom token for signing ed22.org pages in as the parent. Never written to disk or logs.
+let siteAuth = { token: null, expiresAt: 0, uid: '' };
+
+
+// ---------------- logging helpers ----------------
+
+function logVisit(tab, url) {
+  if (!/^https?:/i.test(url) || !ready()) return;
+  const clean = sanitizeUrlForLog(url, config.logFullUrl);
+  if (tab.lastLogged === clean) return; // ignore reloads / duplicate in-page events
+  tab.lastLogged = clean;
+  const host = hostOf(url);
+  const data = { url: clean, host, category: categorizer.categorize(host), tab: tab.id, studentId: session.studentId };
+  if (config.logPageTitles) data.title = tab.view.webContents.getTitle().slice(0, 200);
+  log.append('visit', data);
+}
+
+// ---------------- window / tabs ----------------
+
+function layout() {
+  if (!win) return;
+  const [width, height] = win.getContentSize();
+  uiView.setBounds({ x: 0, y: 0, width, height: panelOpen || !ready() ? height : UI_HEIGHT });
+  for (const [id, t] of tabs) {
+    t.view.setVisible(ready() && id === activeTabId);
+    t.view.setBounds({ x: 0, y: UI_HEIGHT, width, height: Math.max(0, height - UI_HEIGHT) });
+  }
+}
+
+function tabState() {
+  return {
+    activeTabId,
+    tabs: [...tabs.values()].map((t) => {
+      const wc = t.view.webContents;
+      const url = wc.getURL();
+      return {
+        id: t.id,
+        title: wc.getTitle() || url || 'New tab',
+        url: url.startsWith('ed22://blocked') ? '' : url,
+        loading: wc.isLoading(),
+        canGoBack: wc.navigationHistory.canGoBack(),
+        canGoForward: wc.navigationHistory.canGoForward(),
+        audible: wc.isCurrentlyAudible(),
+        favicon: t.favicon || null,
+      };
+    }),
+  };
+}
+
+let pushTimer = null;
+function pushState() {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => {
+    if (uiView && !uiView.webContents.isDestroyed()) uiView.webContents.send('tabs:state', tabState());
+  }, 30);
+}
+
+function createTab(url = HOME_URL, { activate = true } = {}) {
+  if (!ready()) return null; // no browsing before sign-in + child
+  const id = nextTabId++;
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: PARTITION,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      devTools: !!config.allowDevTools,
+      safeDialogs: true,
+    },
+  });
+  const tab = { id, view, lastLogged: null, favicon: null, lastNav: null };
+  tabs.set(id, tab);
+  win.contentView.addChildView(view);
+  const wc = view.webContents;
+
+  wc.setWindowOpenHandler(({ url: target }) => {
+    // Popups open as normal, tracked tabs.
+    createTab(target);
+    return { action: 'deny' };
+  });
+  wc.on('did-navigate', (_e, u) => {
+    logVisit(tab, u);
+    recordNav(tab, u, 'navigate', '');
+    pushState();
+  });
+  wc.on('did-navigate-in-page', (_e, u, isMainFrame) => {
+    if (isMainFrame) {
+      logVisit(tab, u);
+      recordNav(tab, u, 'in-page', wc.getTitle());
+    }
+    pushState();
+  });
+  wc.on('page-title-updated', (_e, title) => {
+    if (tab.lastNav && history && ready()) history.recordTitle({ studentId: session.studentId, ref: tab.lastNav, title });
+  });
+  wc.on('did-fail-load', (_e, code, _desc, failedUrl, isMainFrame) => {
+    // -20 = ERR_BLOCKED_BY_CLIENT (our policy cancelled the request)
+    if (isMainFrame && code === -20) {
+      const reason = blockReason(failedUrl, config) || 'blocked';
+      wc.loadURL(`ed22://pages/blocked.html?u=${encodeURIComponent(failedUrl)}&r=${encodeURIComponent(reason)}`);
+    }
+  });
+  wc.on('page-favicon-updated', (_e, icons) => {
+    tab.favicon = icons && icons[0];
+    pushState();
+  });
+  for (const ev of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'audio-state-changed']) wc.on(ev, pushState);
+  wc.on('before-input-event', (event, input) => handleShortcut(event, input));
+  attachSiteAuth(wc);
+
+  wc.loadURL(normalizeInput(url));
+  if (activate || activeTabId === null) switchTab(id);
+  else layout();
+  pushState();
+  return id;
+}
+
+/** Full-URL history entry for every main-frame navigation, SPA/in-page ones included. */
+function recordNav(tab, url, kind, title) {
+  if (!history || !ready()) return;
+  const ref = history.recordNav({ studentId: session.studentId, url, title, kind, tab: tab.id });
+  if (ref) tab.lastNav = ref;
+}
+
+function switchTab(id) {
+  if (!tabs.has(id)) return;
+  tracker && tracker.flush(); // attribute time to the previous tab's site first
+  activeTabId = id;
+  layout();
+  pushState();
+}
+
+function closeTab(id) {
+  const t = tabs.get(id);
+  if (!t) return;
+  tracker && tracker.flush();
+  win.contentView.removeChildView(t.view);
+  t.view.webContents.close();
+  tabs.delete(id);
+  if (tabs.size === 0) {
+    if (ready()) createTab();
+    return;
+  }
+  if (activeTabId === id) switchTab([...tabs.keys()].pop());
+  pushState();
+}
+
+function activeWc() {
+  const t = tabs.get(activeTabId);
+  return t ? t.view.webContents : null;
+}
+
+function normalizeInput(input) {
+  const s = String(input || '').trim();
+  if (!s) return HOME_URL;
+  if (/^(https?|ed22):\/\//i.test(s) || s === 'about:blank') return s;
+  if (/^[^\s]+\.[^\s]{2,}(\/.*)?$/.test(s) && !s.includes(' ')) return 'https://' + s;
+  if (/^localhost(:\d+)?(\/.*)?$/.test(s)) return 'http://' + s;
+  return config.searchUrl.replace('%s', encodeURIComponent(s));
+}
+
+let focusAddressNow = () => {};
+/**
+ * Keyboard shortcuts. The File/Edit/View menu bar is gone, so the shortcuts it provided live here.
+ * Handled in both the page views and the toolbar view.
+ */
+function handleShortcut(event, input) {
+  if (input.type !== 'keyDown') return;
+  const mac = process.platform === 'darwin';
+  const mod = mac ? input.meta : input.control;
+  const key = input.key.toLowerCase();
+  // Block DevTools / view-source shortcuts regardless of sign-in state.
+  if ((key === 'i' && mod && input.shift) || key === 'f12' || (key === 'u' && mod)) {
+    if (!config.allowDevTools) event.preventDefault();
+    return;
+  }
+  if (!ready()) return;
+  const act = (fn) => {
+    event.preventDefault();
+    fn();
+  };
+  const wc = activeWc();
+  if (mod && !input.alt) {
+    if (!input.shift && key === 't') return act(() => createTab());
+    if (!input.shift && key === 'w') return act(() => closeTab(activeTabId));
+    if (!input.shift && key === 'r') return act(() => wc && wc.reload());
+    if (key === 'r' && input.shift) return act(() => wc && wc.reloadIgnoringCache());
+    if (!input.shift && key === 'l') return act(focusAddressNow);
+    if (key === '=' || key === '+') return act(() => wc && wc.setZoomLevel(Math.min(wc.getZoomLevel() + 0.5, 5)));
+    if (key === '-' || key === '_') return act(() => wc && wc.setZoomLevel(Math.max(wc.getZoomLevel() - 0.5, -5)));
+    if (key === '0') return act(() => wc && wc.setZoomLevel(0));
+    if (key === 'tab') {
+      return act(() => {
+        const ids = [...tabs.keys()];
+        if (ids.length > 1) switchTab(ids[(ids.indexOf(activeTabId) + (input.shift ? ids.length - 1 : 1)) % ids.length]);
+      });
+    }
+  }
+  if (key === 'f5') return act(() => wc && wc.reload());
+  if (key === 'f6') return act(focusAddressNow);
+  if (key === 'f11') return act(() => win && win.setFullScreen(!win.isFullScreen()));
+  if (input.alt && key === 'arrowleft') return act(() => wc && wc.navigationHistory.goBack());
+  if (input.alt && key === 'arrowright') return act(() => wc && wc.navigationHistory.goForward());
+}
+
+/** No menu bar at all (Windows/Linux). macOS always has a system menu bar, so it keeps only the app menu. */
+function removeMenu() {
+  if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }]));
+  else Menu.setApplicationMenu(null);
+}
+
+function createWindow() {
+  win = new BaseWindow({ width: 1280, height: 840, minWidth: 640, minHeight: 400, title: '22Web', backgroundColor: '#ffffff', autoHideMenuBar: true });
+  if (typeof win.removeMenu === 'function') win.removeMenu();
+  if (typeof win.setMenuBarVisibility === 'function') win.setMenuBarVisibility(false);
+  uiView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'ui-preload.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      devTools: !!config.allowDevTools,
+    },
+  });
+  uiView.setBackgroundColor('#00000000');
+  win.contentView.addChildView(uiView);
+  uiView.webContents.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  uiView.webContents.on('before-input-event', handleShortcut);
+  uiView.webContents.on('did-finish-load', pushState);
+  win.on('resize', layout);
+  win.on('focus', pushState);
+  win.on('closed', () => {
+    win = null;
+    tabs.clear();
+  });
+  focusAddressNow = () => {
+    uiView.webContents.focus();
+    uiView.webContents.send('ui:focus-address');
+  };
+  if (ready()) createTab(HOME_URL);
+}
+
+function setPanel(open) {
+  panelOpen = !!open;
+  // Bring the UI view to the front while the panel is open so it can overlay the page.
+  win.contentView.removeChildView(uiView);
+  win.contentView.addChildView(uiView, panelOpen ? undefined : 0);
+  layout();
+  // Keyboard focus follows the panel: the toolbar view while it is open (PIN box), the page when it closes.
+  const target = panelOpen ? uiView.webContents : activeWc();
+  if (target && !target.isDestroyed()) target.focus();
+}
+
+// ---------------- IPC from the browser UI ----------------
+
+function fromUi(handler) {
+  return (event, ...args) => {
+    if (!uiView || event.sender !== uiView.webContents) return undefined; // only our own UI may drive the browser
+    return handler(...args);
+  };
+}
+
+ipcMain.on('tab:new', fromUi((url) => createTab(url || HOME_URL)));
+ipcMain.on('tab:close', fromUi((id) => closeTab(Number(id))));
+ipcMain.on('tab:switch', fromUi((id) => switchTab(Number(id))));
+ipcMain.on('nav:go', fromUi((input) => activeWc()?.loadURL(normalizeInput(input))));
+ipcMain.on('nav:back', fromUi(() => activeWc()?.navigationHistory.goBack()));
+ipcMain.on('nav:forward', fromUi(() => activeWc()?.navigationHistory.goForward()));
+ipcMain.on('nav:reload', fromUi(() => activeWc()?.reload()));
+ipcMain.on('nav:stop', fromUi(() => activeWc()?.stop()));
+ipcMain.on('nav:home', fromUi(() => activeWc()?.loadURL(HOME_URL))); // Home is always https://us.ed22.org/browser
+ipcMain.on('ui:panel', fromUi((open) => ready() && setPanel(open)));
+
+// ---------------- sign-in gate: Quick Connect code -> choose child ----------------
+
+const pushGate = () => {
+  if (uiView && !uiView.webContents.isDestroyed()) uiView.webContents.send('gate:state', publicGate());
+};
+const publicGate = () => ({
+  step: gate.step,
+  busy: gate.busy,
+  error: gate.error,
+  children: gate.step === 'children' ? gate.children : [],
+  student: ready() ? { id: session.studentId, name: session.studentName } : null,
+});
+function setGate(patch) {
+  gate = { ...gate, ...patch };
+  layout();
+  pushGate();
+}
+const persist = () => session && sessions.save(session);
+
+/** Load the signed-in parent's email (and correct a missing uid) from the Firebase account. */
+async function ensureProfile() {
+  if (!session) return;
+  try {
+    const info = await client.lookupAccount(await idToken());
+    let changed = false;
+    if (info.uid && info.uid !== session.uid) {
+      session.uid = info.uid;
+      changed = true;
+    }
+    if (info.email && info.email !== session.email) {
+      session.email = info.email;
+      changed = true;
+    }
+    if (changed) persist();
+  } catch {
+    /* leave whatever we already have */
+  }
+}
+
+function isEd22SiteUrl(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== 'https:') return false;
+    if (!(host === 'ed22.org' || host.endsWith('.ed22.org'))) return false;
+    if (config && blockReason(url, config)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Mint (or reuse) the same explorerAuth custom token /mobile hands to the kiosk. Never logged. */
+async function explorerToken() {
+  const jwt = await idToken();
+  const uid = uidFromIdToken(jwt) || (session && session.uid) || '';
+  if (siteAuth.token && siteAuth.uid === uid && siteAuth.expiresAt - Date.now() > 5 * 60 * 1000) return siteAuth.token;
+  const token = await client.mintExplorerToken(jwt, installId);
+  siteAuth = { token, uid, expiresAt: Date.now() + 50 * 60 * 1000 };
+  return token;
+}
+
+function attachSiteAuth(wc) {
+  const inject = () => { injectSiteAuth(wc).catch(() => {}); };
+  wc.on('dom-ready', inject);
+  wc.on('did-finish-load', inject);
+}
+
+/** Sign ed22.org pages in as the same parent, using firebase.auth().signInWithCustomToken (what the site already uses). */
+async function injectSiteAuth(wc) {
+  if (!wc || wc.isDestroyed() || !ready()) return;
+  const url = wc.getURL();
+  if (!isEd22SiteUrl(url)) return;
+  let token, uid;
+  try {
+    token = await explorerToken();
+    uid = siteAuth.uid;
+  } catch (e) {
+    console.log(`[22Web] site auth: mint failed${e instanceof AuthError ? '; kind=' + e.kind : ''}`);
+    return;
+  }
+  if (!token || wc.isDestroyed()) return;
+  const src = `(() => {
+    const TOKEN = ${JSON.stringify(token)};
+    const UID = ${JSON.stringify(uid)};
+    const go = () => {
+      const f = window.firebase;
+      if (!f || typeof f.auth !== 'function') return false;
+      const auth = f.auth();
+      const cur = auth.currentUser;
+      if (cur && cur.uid === UID) return true;
+      const signIn = () => auth.signInWithCustomToken(TOKEN).catch(function () {});
+      if (cur) auth.signOut().then(signIn).catch(function () {});
+      else signIn();
+      return true;
+    };
+    if (go()) return;
+    const t = setInterval(() => { if (go()) clearInterval(t); }, 80);
+    setTimeout(() => clearInterval(t), 20000);
+  })()`;
+  try {
+    await wc.executeJavaScript(src);
+  } catch {
+    /* page gone; do not log — the script contains a token */
+  }
+}
+
+
+/** A valid Firebase id token, refreshed when it is about to expire. Throws AuthError. */
+async function idToken() {
+  if (!session) throw new AuthError('Please sign in.', 'rejected');
+  if (!tokens || tokens.expiresAt - Date.now() < 120000) {
+    const t = await client.refresh(session.refreshToken);
+    tokens = { idToken: t.idToken, expiresAt: t.expiresAt };
+    let changed = false;
+    if (t.refreshToken && t.refreshToken !== session.refreshToken) { session.refreshToken = t.refreshToken; changed = true; }
+    if (t.uid && t.uid !== session.uid) { session.uid = t.uid; changed = true; }
+    if (changed) persist();
+  }
+  return tokens.idToken;
+}
+
+/** Drop everything tied to the previous child/parent: tabs, cookies, cache, the parent unlock. */
+async function closeBrowsing() {
+  tracker && tracker.flush();
+  for (const t of [...tabs.values()]) {
+    try {
+      win && win.contentView.removeChildView(t.view);
+      t.view.webContents.close();
+    } catch {
+      /* already closed */
+    }
+  }
+  tabs.clear();
+  activeTabId = null;
+  parentUnlock = { until: 0, level: 'none' };
+  panelOpen = false;
+  siteAuth = { token: null, expiresAt: 0, uid: '' };
+  try {
+    const ses = session_(); // the browsing session (cookies/logins of whoever was using it)
+    await ses.clearStorageData();
+    await ses.clearCache();
+  } catch {
+    /* best effort */
+  }
+}
+const session_ = () => electronSession.fromPartition(PARTITION);
+
+async function loadChildren() {
+  const id = await idToken();
+  return client.listChildren(id, session.uid);
+}
+
+async function toChildPicker(error = '') {
+  await closeBrowsing();
+  if (session) {
+    session.studentId = '';
+    session.studentName = '';
+    persist();
+  }
+  setGate({ step: 'children', busy: true, error, children: [] });
+  try {
+    const children = await loadChildren();
+    setGate({ step: 'children', busy: false, error: children.length ? '' : 'No children yet. Add them in Ed22 (My Home), then try again.', children });
+  } catch (e) {
+    if (e instanceof AuthError && e.kind === 'rejected') return signOut('Please sign in again.');
+    setGate({ step: 'children', busy: false, error: e instanceof AuthError ? e.message : 'Could not load your children. Try again.', children: [] });
+  }
+}
+
+async function signOut(error = '') {
+  await closeBrowsing();
+  session = null;
+  tokens = null;
+  sessions.clear();
+  config.studentId = '';
+  setGate({ step: 'code', busy: false, error, children: [] });
+}
+
+async function enterBrowser() {
+  config.studentId = session.studentId;
+  log.append('student_selected', { studentId: session.studentId });
+  setGate({ step: 'ready', busy: false, error: '', children: [] });
+  setPanel(false);
+  if (win && tabs.size === 0) createTab(HOME_URL);
+  layout();
+  if (historySync) {
+    historySync.enqueue(session.studentId);
+    historySync.flush().catch(() => {});
+  }
+}
+
+ipcMain.handle('gate:get', fromUi(() => publicGate()));
+
+ipcMain.handle('gate:redeem', fromUi(async (code) => {
+  if (gate.step !== 'code' || gate.busy) return publicGate();
+  setGate({ busy: true, error: '' });
+  try {
+    const customToken = await client.redeem(code);
+    const t = await client.signInWithCustomToken(customToken);
+    tokens = { idToken: t.idToken, expiresAt: t.expiresAt };
+    session = { uid: t.uid || uidFromIdToken(t.idToken), refreshToken: t.refreshToken, studentId: '', studentName: '', email: '', pin: null, lock: { misses: 0, lockedUntil: 0 } };
+    persist();
+    log.append('signed_in', {});
+    await ensureProfile();
+    await toChildPicker();
+  } catch (e) {
+    setGate({ step: 'code', busy: false, error: e instanceof AuthError ? e.message : 'Could not sign in. Try again.' });
+  }
+  return publicGate();
+}));
+
+ipcMain.handle('gate:pick', fromUi(async (studentId) => {
+  if (gate.step !== 'children' || gate.busy) return publicGate();
+  const child = gate.children.find((c) => c.id === studentId);
+  if (!child) return publicGate();
+  session.studentId = child.id;
+  session.studentName = child.name;
+  persist();
+  await enterBrowser();
+  return publicGate();
+}));
+
+ipcMain.handle('gate:retry', fromUi(async () => {
+  if (gate.step === 'children' && session) await toChildPicker();
+  return publicGate();
+}));
+
+// From the picker (nothing is being browsed yet) the parent may start over with a new code.
+ipcMain.handle('gate:signout', fromUi(async () => {
+  if (gate.step === 'children' || gate.step === 'code') await signOut();
+  return publicGate();
+}));
+
+// ---------------- parent area: the same parent PIN (profile.pin), then history / stats / switch / sign out ----------------
+
+const unlocked = (level) => Date.now() < parentUnlock.until && (level === 'any' ? parentUnlock.level !== 'none' : parentUnlock.level === level);
+
+ipcMain.handle('parent:info', fromUi(() => {
+  if (!ready()) return { email: '', student: null };
+  return { email: session.email || '', student: { id: session.studentId, name: session.studentName } };
+}));
+
+ipcMain.handle('parent:verify', fromUi(async (entered) => {
+  if (!ready()) return { ok: false, error: 'Not signed in.' };
+  const now = Date.now();
+  const lock = session.lock || { misses: 0, lockedUntil: 0 };
+  if (lock.lockedUntil > now) return { ok: false, locked: true, waitMs: lock.lockedUntil - now, error: 'Too many tries. Wait a minute.' };
+  entered = String(entered || '');
+  let match = null; // true / false / null (could not check)
+  let noPin = false;
+  let badFormat = false;
+  try {
+    const jwt = await idToken();
+    const pin = await client.getProfilePin(jwt, session.uid);
+    if (pinlib.isValidPin(pin)) {
+      match = pinlib.pinMatches(entered, pin);
+      if (match || !session.pin || !pinlib.matchesHash(String(pin), session.pin)) session.pin = pinlib.hashPin(pin); // keep the offline copy current
+    } else if (pin !== null && pin !== undefined && pin !== '') {
+      badFormat = true;
+      session.pin = null;
+    } else {
+      noPin = true;
+      session.pin = null;
+    }
+  } catch (e) {
+    if (e instanceof AuthError && (e.kind === 'denied' || e.kind === 'rejected')) {
+      return { ok: false, error: e.message, email: session.email || '' };
+    }
+    if (session.pin) match = pinlib.matchesHash(entered, session.pin); // offline: last known PIN
+    else return { ok: false, error: e instanceof AuthError ? e.message : 'Could not check the PIN right now. Connect to the internet and try again.', email: session.email || '' };
+  }
+  const account = { email: session.email || '', student: { id: session.studentId, name: session.studentName } };
+  if (badFormat) {
+    persist();
+    return { ok: false, error: 'The parent PIN on this account is not a 4-digit PIN (1000–9999). Set it in Ed22 (the same PIN used on /mobile).', ...account };
+  }
+  if (noPin) {
+    parentUnlock = { until: now + 2 * 60 * 1000, level: 'nopin' };
+    persist();
+    return { ok: false, noPin: true, error: 'No parent PIN is set. Set one in Ed22 (the same PIN used on /mobile) to see history.', ...account };
+  }
+  if (match === null) return { ok: false, error: 'Could not check the PIN right now. Connect to the internet and try again.', ...account };
+  session.lock = pinlib.afterAttempt(lock, match, now);
+  persist();
+  if (!match) {
+    if (session.lock.lockedUntil) return { ok: false, locked: true, waitMs: session.lock.lockedUntil - now, error: 'Too many tries. Wait a minute.', ...account };
+    return { ok: false, error: 'That PIN is not right.', ...account };
+  }
+  parentUnlock = { until: now + PARENT_WINDOW_MS, level: 'full' };
+  log.append('parent_unlocked', { studentId: session.studentId });
+  return { ok: true, ...account };
+}));
+
+ipcMain.handle('parent:lock', fromUi(() => {
+  parentUnlock = { until: 0, level: 'none' };
+  return true;
+}));
+
+ipcMain.handle('parent:history', fromUi((q = {}) => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  return { rows: history.query({ studentId: session.studentId, day: /^\d{4}-\d{2}-\d{2}$/.test(q.day || '') ? q.day : null, text: String(q.text || '').slice(0, 200), limit: q.limit }) };
+}));
+
+ipcMain.handle('parent:stats', fromUi((q = {}) => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  tracker.flush();
+  return history.stats({ studentId: session.studentId, mainLog: log, categorizer, days: q.days });
+}));
+
+ipcMain.handle('parent:switchChild', fromUi(async () => {
+  if (!ready() || !(unlocked('full') || unlocked('nopin'))) return { error: 'locked' };
+  setPanel(false);
+  await toChildPicker();
+  return publicGate();
+}));
+
+ipcMain.handle('parent:signOut', fromUi(async () => {
+  if (!ready() || !(unlocked('full') || unlocked('nopin'))) return { error: 'locked' };
+  setPanel(false);
+  await signOut();
+  return publicGate();
+}));
+
+/** On launch: restore the saved sign-in (refresh token) and child, or show the code screen. */
+async function restoreSession() {
+  session = sessions.load();
+  if (!session) return setGate({ step: 'code', busy: false });
+  session.lock = session.lock || { misses: 0, lockedUntil: 0 };
+  setGate({ step: 'loading', busy: true });
+  try {
+    await idToken();
+    await ensureProfile();
+  } catch (e) {
+    if (e instanceof AuthError && e.kind === 'rejected') {
+      session = null;
+      sessions.clear();
+      return setGate({ step: 'code', busy: false, error: 'Please sign in again.' });
+    }
+    // Offline: a child that was already chosen keeps working (history/PIN use the saved copies); otherwise wait for a connection.
+    if (session.studentId) return enterBrowser();
+    return setGate({ step: 'children', busy: false, error: 'Could not reach Ed22. Check the internet connection and try again.', children: [] });
+  }
+  if (!session.studentId) return toChildPicker();
+  try {
+    const kids = await loadChildren();
+    if (!kids.some((c) => c.id === session.studentId)) return toChildPicker();
+  } catch (e) {
+    if (e instanceof AuthError && e.kind === 'rejected') return signOut('Please sign in again.');
+    /* network trouble: keep the saved child */
+  }
+  return enterBrowser();
+}
+
+// ---------------- startup ----------------
+
+app.whenReady().then(() => {
+  ({ config, source: configSource } = loadConfig());
+  categorizer = new Categorizer(config.categoryOverrides);
+  config._categorizer = categorizer;
+
+  const logDir = config.logDir || path.join(app.getPath('userData'), 'ed22-secure-log');
+  const k = loadOrCreateKey(logDir, safeStorage);
+  keyProtection = k.protection;
+  log = new SecureLog({ dir: logDir, key: k.key, retentionDays: config.retentionDays });
+  const histDir = config.historyDir || path.join(app.getPath('userData'), 'ed22-history');
+  history = new HistoryStore({ log: new SecureLog({ dir: histDir, key: k.key, retentionDays: config.historyRetentionDays }) });
+  sessions = new SessionStore(path.join(app.getPath('userData'), 'ed22-session.bin'), safeStorage);
+  client = new Ed22Client({ fetchImpl: (url, opts) => net.fetch(url, opts), apiKey: config.firebaseApiKey, projectId: config.firebaseProjectId, qcUrl: config.quickConnectUrl, explorerAuthUrl: config.explorerAuthUrl });
+  const deviceIdFile = path.join(app.getPath('userData'), 'ed22-device-id');
+  installId = config.deviceId || '';
+  try { if (!installId) installId = fs.readFileSync(deviceIdFile, 'utf8').trim(); } catch { /* first run */ }
+  if (!installId) {
+    installId = '22web-' + crypto.randomBytes(8).toString('hex');
+    try { fs.writeFileSync(deviceIdFile, installId, { mode: 0o600 }); } catch { /* ignore */ }
+  }
+  historySync = new HistorySync({
+    history,
+    mainLog: log,
+    categorizer,
+    getToken: () => idToken(),
+    getUid: () => (session && session.uid) || '',
+    upsert: (token, docPath, data) => client.upsertDoc(token, docPath, data),
+    deviceId: installId,
+    queueFile: path.join(app.getPath('userData'), 'ed22-web-sync-queue.json'),
+  });
+  historySync.start();
+  log.append('app_start', { version: app.getVersion(), chromium: process.versions.chrome, configSource, keyProtection });
+
+  const ses = electronSession.fromPartition(PARTITION);
+  ses.protocol.handle('ed22', (req) => {
+    const { pathname } = new URL(req.url);
+    const file = path.normalize(path.join(PAGES_DIR, pathname));
+    if (!file.startsWith(PAGES_DIR)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+  applyPolicies(ses, config, {
+    onBlocked: ({ url, reason }) => {
+      if (!ready()) return;
+      log.append('blocked', { url: sanitizeUrlForLog(url, config.logFullUrl), host: hostOf(url), reason, studentId: session.studentId });
+      history.recordNav({ studentId: session.studentId, url, kind: 'blocked' });
+    },
+    onDownload: (d) => log.append('download', d),
+  });
+
+  tracker = new Tracker({
+    log,
+    categorizer,
+    idleThresholdSec: config.idleThresholdSec,
+    getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+    getExtra: () => ({ studentId: currentStudent() }),
+    getActive: () => {
+      const wc = activeWc();
+      if (!wc || !win || !ready()) return null;
+      const url = wc.getURL();
+      if (!/^https?:/i.test(url)) return null;
+      return { host: hostOf(url), focused: win.isFocused() && !win.isMinimized(), audible: wc.isCurrentlyAudible() };
+    },
+  });
+  tracker.start();
+
+  reporter = new Reporter({
+    log,
+    config,
+    fetchImpl: (url, opts) => net.fetch(url, opts),
+    appInfo: { version: app.getVersion(), chromium: process.versions.chrome, platform: process.platform, keyProtection },
+  });
+  reporter.start();
+
+  for (const ev of ['suspend', 'lock-screen', 'shutdown']) powerMonitor.on(ev, () => tracker.flush());
+
+  removeMenu();
+  createWindow();
+  restoreSession().catch(() => setGate({ step: 'code', busy: false, error: 'Could not start sign-in. Try again.' }));
+});
+
+app.on('second-instance', () => {
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+});
+
+app.on('web-contents-created', (_e, wc) => {
+  // Defence in depth: never allow <webview> or external protocol launches.
+  wc.on('will-attach-webview', (ev) => ev.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+});
+
+app.on('activate', () => {
+  if (!win && app.isReady()) {
+    createWindow();
+    pushGate();
+  }
+});
+
+let stopping = false;
+app.on('before-quit', () => {
+  if (stopping || !log) return;
+  stopping = true;
+  tracker.stop();
+  reporter.stop();
+  if (historySync) {
+    historySync.stop();
+    if (session && session.studentId) historySync.enqueue(session.studentId);
+    historySync.flush().catch(() => {});
+  }
+  log.append('app_stop', {});
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+

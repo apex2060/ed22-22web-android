@@ -1,0 +1,179 @@
+# 22Web — Ed22's moderated school browser
+
+22Web is a Chromium-based browser for students, built on Electron. Sites render and behave the same way they do in Chrome. On top of that, 22Web:
+
+- **Tracks active time by category.** Categories are Learning, Reference, Search, Schoolwork tools, Communication, AI tools, Video, Social, Games, News, Shopping and Other.
+- **Keeps a secure log of top-level sites visited.** The log rolls over every 6 months (183 days by default). It is encrypted and hash-chained, and the browser has no way to delete it.
+- **Sends a daily summary** (log plus stats) to `https://us.ed22.org/project/me/cloud/security`.
+- **Moderates browsing.** It enforces SafeSearch, restricts YouTube, and supports blocklists, an allowlist-only mode, blocked categories and download rules.
+
+---
+
+## What's new in 1.1.3
+
+- **Simpler toolbar.** The green Ed22 Protected button and its *Your time today* side panel are gone. The Parent button is now a shield + **Ed22**; it opens the same PIN-gated parent area.
+
+## What's new in 1.1.2
+
+- **Parent PIN fix.** The parent PIN is still `profile/<uid>.pin` (the same 4-digit PIN /mobile checks). Firebase's custom-token sign-in response often omits `localId`, so 1.1.1 looked up `profile/undefined`, got a 404, and said "No parent PIN is set." The uid is now taken from the ID token (the same source the child picker already used). A permission or network error is shown as that error, not as a missing PIN. The lookup logs status, whether the field is present, and its type — never the PIN value.
+- **Parent account email** is shown in the Parent area (from the signed-in Firebase session).
+- **Auto-login on ed22.org.** Pages on ed22.org (Home `/browser` included) are signed in as the same parent, using the same `/project/mobile/cloud/explorerAuth` handoff /mobile uses for the kiosk: the current ID token plus this install's device id mint a custom token, and the page calls `firebase.auth().signInWithCustomToken`. Tokens are never logged. `/me` is not signed in because it is blocked (below).
+- **`/me` is blocked for the child** on us.ed22.org and any other ed22.org host, including subpaths. A blocked page is shown and the visit is counted in blocked stats. Home (`/browser`) and other ed22 pages still work. Parent actions stay in the Parent PIN area.
+
+## What's new in 1.1.1
+
+- **Child picker fix.** Children are loaded from `students` where `team.<uid>.roles` contains `Parent` — the same query as /me and /mobile. Firestore REST field paths now quote a uid that isn't a simple identifier (Ryan's uid starts with a digit). A `runQuery` error (for example permission denied) is shown as an error, not as "No children yet." The query path and document count are logged; codes, tokens and the PIN are not.
+- **History and stats are uploaded** to each child's Ed22 record (see below), queued while offline. The local copy is kept. The daily device summary to the security endpoint is unchanged.
+
+ On launch (and after sign-out) 22Web shows only a **Quick Connect** screen, then a **Who is using 22Web?** child picker. There is no browsing or navigation until both are done. The sign-in and the chosen `studentId` are saved (encrypted with the OS keychain), so they survive restarts. This uses the same backend as the Ed22 site and the Little Explorer kiosk: `POST /project/admin/cloud/quickConnect {action:'redeem', code}` returns a Firebase custom token, which is exchanged for a session; the children are the `students` where `team.<uid>.roles` contains `Parent` (what /me and /mobile list).
+- **No File/Edit/View menu bar.** The shortcuts (Ctrl+T/W/R/L, Ctrl+Tab, Alt+Left/Right, F5, F6, F11, Ctrl +/-/0) still work.
+- **Home is always `https://us.ed22.org/browser`**, for the Home button, new tabs and the start page. A managed config cannot change it, and `ed22.org` is always allowed.
+- **Full URL history and stats** per student, kept on this computer and also uploaded to that child's Ed22 activity log: `students/{studentId}/team/portfolio/activity/22web:browse:YYYY-MM-DD` (activity protocol v1, `source.addon` `22web`). Uploads are batched, queued while offline, and never replace the local copy. (`historyRetentionDays`, default 183.) The daily device summary to the security endpoint is unchanged apart from the studentId.
+- **Parent area** (the **Parent** button): history, stats, switch child, sign out. It is protected by the parent PIN Ed22 already uses (`profile/<uid>.pin`, the PIN /mobile checks). 5 wrong entries lock it for a minute. No second PIN exists. If the parent has no PIN yet, history stays locked and the screen says to set one in Ed22.
+
+## Quick start
+
+```bash
+npm install
+npm test          # unit tests for the log, tracker, reporter, policy, categories
+npm start         # run the browser
+npm run dist:win  # build an installer (also dist:mac, dist:linux)
+```
+
+To test with a configuration file, point `ED22_CONFIG` at it:
+
+```bash
+ED22_CONFIG=./config/22web.example.json npm start
+```
+
+## Building the Windows .exe
+
+**On any Windows PC:** install [Node.js](https://nodejs.org) 20 or later, then double-click `build-windows.bat`. It installs the build tools, runs the tests, and puts these files in `dist\`:
+
+- `22Web-Setup-1.1.3.exe`, an installer that installs for all users (use this for school deployment)
+- `22Web-1.1.3-portable.exe`, a single file that runs without installing (useful for testing)
+
+**On GitHub (no local setup):** push this folder to a GitHub repository. The workflow in `.github/workflows/build-windows.yml` builds both .exe files on every push to `main`, or when you run it by hand from the Actions tab. Download them from the run's **Artifacts** section.
+
+The .exe files are not code-signed, so Windows SmartScreen will warn the first time they run. Sign them with your district's code-signing certificate before wide rollout: set `CSC_LINK` and `CSC_KEY_PASSWORD` before building.
+
+## Deployment (IT)
+
+1. Install per machine (the NSIS/MSI/PKG builds default to per-machine).
+2. Deploy the managed config. It must be read-only for students:
+   - Windows: `%ProgramData%\Ed22\22web.json`
+   - macOS: `/Library/Application Support/Ed22/22web.json`
+   - Linux: `/etc/ed22/22web.json`
+
+   Start from `config/22web.example.json`. Set a **per-device `deviceToken`**, plus `deviceId`, `schoolId` and, optionally, `studentId`.
+3. Use OS or MDM policy to make 22Web the only browser students can launch (block or remove Chrome, Edge, Safari and Firefox for student accounts). Without this, a student can simply use another browser.
+4. Give students **standard (non-admin)** accounts.
+
+## How it works
+
+```
+src/main/
+  main.js        window, tabs (WebContentsView), IPC, startup wiring
+  securelog.js   encrypted, append-only, hash-chained log + rolling retention
+  tracker.js     active-time measurement (focus + idle + audio aware)
+  categories.js  domain → category mapping (+ school overrides)
+  reporter.js    daily summary builder + uploader
+  policy.js      URL blocking, SafeSearch, YouTube restrict, downloads, permissions
+  config.js      managed config loading
+  keystore.js    log key protected by the OS keychain (safeStorage)
+src/renderer/    browser UI (tabs, address bar, Ed22 parent area), blocked page
+```
+
+### What gets logged
+
+| Entry | When | Data |
+|---|---|---|
+| `visit` | every top-level navigation (including in-page navigations on single-page apps) | URL (query string and fragment removed by default), host, category, tab |
+| `time` | flushed each minute, on tab switch, on suspend/lock/quit | host, category, seconds |
+| `blocked` | a top-level page was blocked | URL, host, reason |
+| `download` | a download completes or is blocked | host, filename, state |
+| `app_start` / `app_stop`, `report_sent` / `report_failed`, `retention_prune`, `tamper_detected` | system events | — |
+
+Time only counts while the 22Web window is focused **and** the computer has had input within `idleThresholdSec`, **or** while the active tab is playing audio (so a video lesson counts). After sleep, time is capped so the gap isn't credited.
+
+Subresources (ads, images, scripts, iframes) are **not** logged, and neither are typed text, form contents, passwords or page content. Set `logFullUrl: true` to keep query strings (and therefore search terms), and `logPageTitles: true` to record page titles.
+
+### Log security: "logs can't be deleted"
+
+- The browser has **no code path** that deletes or edits log entries. The only removal is the automatic rolling prune of whole days older than `retentionDays`, and every prune is itself recorded in the chain.
+- Each entry is **AES-256-GCM encrypted**. Each entry also carries an **HMAC chained to the entry before it**, so editing, inserting, reordering or deleting entries breaks the chain.
+- A signed **head** pointer detects truncation, and a signed **anchor** tells legitimate retention pruning apart from deletion.
+- The key is stored through Electron `safeStorage` (DPAPI, Keychain or libsecret). If the OS can't protect it, the report says `keyProtection: "none"`.
+- On every start the whole chain is verified. Any problem is written as a `tamper_detected` entry and reported in `integrity` every day.
+
+**Important limitation:** software running as the student can't make files on the student's own disk physically undeletable. A student with file access could delete the whole log folder. 22Web makes that **detectable**, not impossible:
+
+- The server receives `integrity.logId`, `headSeq` and `headHash` every day. If the log is wiped, a new `logId` appears or `headSeq` resets. If an old copy is restored, `headSeq` goes backwards. If days are missing, there will be gaps in the reports.
+- **The server is the durable copy.** Treat the daily uploads as the record of truth, and flag devices with integrity anomalies.
+
+To harden further: set `logDir` to a folder students can't modify, and run 22Web under an account that can. Alternatively, add a small system service that receives entries over a local pipe. The `SecureLog` class can run inside that service unchanged.
+
+### Daily report
+
+- 30 seconds after launch, and every 30 minutes after that, 22Web sends every **completed** day (up to 14 days back) that hasn't been sent yet. Days missed while the device was offline are sent later.
+- `POST https://us.ed22.org/project/me/cloud/security` with these headers:
+  - `Content-Type: application/json`
+  - `Authorization: Bearer <deviceToken>`
+  - `X-Ed22-Signature: sha256=<HMAC-SHA256(deviceToken, body)>`
+  - `X-Ed22-Content-SHA256`
+  - `X-Ed22-Report-Date`
+- Any 2xx response counts as delivered and is recorded as `report_sent` in the log, so the same day is never sent twice.
+
+Payload (abridged):
+
+```json
+{
+  "schema": "org.ed22.22web.daily-summary/1",
+  "date": "2026-11-05",
+  "timezone": "America/Phoenix",
+  "device": { "deviceId": "LAB-0412", "schoolId": "ED22-AZ-001", "studentId": "", "appVersion": "1.1.3", "chromiumVersion": "130.0…", "platform": "win32" },
+  "stats": {
+    "activeSeconds": 9420,
+    "byCategory": { "education": 5100, "productivity": 2200, "video": 1400, "games": 720 },
+    "uniqueSites": 23, "topLevelVisits": 141, "blockedAttempts": 2,
+    "firstActivity": "…", "lastActivity": "…",
+    "topSites": [{ "host": "www.khanacademy.org", "category": "education", "seconds": 3100, "visits": 18, "firstVisit": "…", "lastVisit": "…" }]
+  },
+  "log": { "visits": [{ "ts": "…", "url": "https://www.khanacademy.org/math", "host": "…", "category": "education" }], "blocked": [], "downloads": [], "events": [] },
+  "integrity": { "logId": "…", "chainOk": true, "tamperEventCount": 0, "headSeq": 5121, "headHash": "…", "segmentSha256": "…", "keyProtection": "os", "retentionDays": 183 }
+}
+```
+
+> The endpoint's authentication scheme and expected payload were not specified. The Bearer token, HMAC signature and schema above are a proposal. Adjust `reporter.js` to match the server.
+
+### Moderation settings
+
+| Key | Default | Effect |
+|---|---|---|
+| `enforceSafeSearch` | `true` | Forces SafeSearch on Google, Bing, DuckDuckGo and Yahoo |
+| `youtubeRestrict` | `"Moderate"` | Sends the `YouTube-Restrict` header (`"Strict"`, or `""` to turn it off) |
+| `blockedHosts` | `[]` | Domains blocked, including all subdomains |
+| `blockedCategories` | `[]` | e.g. `["games","social"]` |
+| `allowlistOnly` + `allowedHosts` | off | Only listed domains can open |
+| `alwaysAllowHosts` | `["ed22.org"]` | Never blocked |
+| `categoryOverrides` | `{}` | Re-categorise domains for your school |
+| `blockDownloads` / `blockedDownloadExtensions` | executables blocked | Download control |
+| `allowDevTools` | `false` | DevTools and view-source shortcuts disabled |
+
+Built in and always on: no incognito or guest mode, and no `<webview>`. Pages can't launch external apps. `file://` and other non-web schemes are blocked. Popups open as normal, tracked tabs. Only one instance can run, and launching with `--remote-debugging-port` is refused.
+
+## Privacy and compliance notes
+
+Student browsing data is an education record. Before rollout, confirm the following with your district:
+
+- **FERPA/COPPA.** Data use is limited to school purposes, and there is a data processing agreement covering the Ed22 cloud endpoint.
+- **Notice.** Students and families are told about the monitoring. The in-browser panel does part of this, but it doesn't replace a written notice.
+- **Server-side retention** matches the 6-month policy. The browser only controls its local copy.
+- **Search terms** are not collected by default (`logFullUrl: false`). Turn this on only if policy requires it.
+
+## Not yet included (suggested next steps)
+
+- Bookmarks, a downloads UI, find-in-page, and print-preview UI
+- Auto-update (`electron-updater`), code signing and notarisation
+- Category lists pulled from the Ed22 cloud instead of only the built-in list
+- A system-service log writer, for stronger protection against deletion
