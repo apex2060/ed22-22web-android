@@ -23,6 +23,9 @@ object KioskLink {
     /** SHA-256 of the Little Explorer release signing certificate. */
     val KIOSK_CERTS = setOf("20b1728dc8261dc160f421cb4f22ccc618f507689b8c455cdfd87d80152ec549")
     private val uri = Uri.parse("content://$AUTHORITY")
+    /** Little Explorer's generic app bridge (CA-12 `request`, any Ed22-signed app): the child's name and the 22 Web tool. */
+    const val APPS_AUTHORITY = "org.ed22.kiosk.apps"
+    private val appsUri = Uri.parse("content://$APPS_AUTHORITY")
 
     data class Status(val linked: Boolean, val signedIn: Boolean, val studentId: String)
 
@@ -43,14 +46,29 @@ object KioskLink {
     } catch (e: Exception) { emptySet() }
 
     /** The provider exists, belongs to the kiosk, and the kiosk is signed with the pinned certificate. */
-    fun verified(ctx: Context): Boolean {
-        val info = try { ctx.packageManager.resolveContentProvider(AUTHORITY, 0) } catch (e: Exception) { null } ?: return false
+    fun verified(ctx: Context, authority: String = AUTHORITY): Boolean {
+        val info = try { ctx.packageManager.resolveContentProvider(authority, 0) } catch (e: Exception) { null } ?: return false
         return info.packageName == PKG && certs(ctx, PKG).any { it in KIOSK_CERTS }
     }
 
     private fun call(ctx: Context, method: String, extras: Bundle? = null): Bundle? {
         if (!verified(ctx)) return null
         return try { ctx.contentResolver.call(uri, method, null, extras) } catch (e: Exception) { null }
+    }
+
+    /**
+     * One CA-12 `request` (v1) on the app bridge: the result object, or null on any failure (no kiosk, no child, not found, offline).
+     * Off the main thread. Results hold no tokens.
+     */
+    fun request(ctx: Context, type: String, params: Map<String, Any?> = emptyMap()): Map<String, Any?>? {
+        if (!verified(ctx, APPS_AUTHORITY)) return null
+        val b = try {
+            ctx.contentResolver.call(appsUri, "request", null, Bundle().apply {
+                putInt("v", 1); putString("type", type); putString("params", org.ed22.web22.core.Json.encode(params))
+            })
+        } catch (e: Exception) { null } ?: return null
+        if (!b.getBoolean("ok")) return null
+        return try { org.ed22.web22.core.Json.parseObject(b.getString("result") ?: return null) } catch (e: Exception) { null }
     }
 
     /** Asks the kiosk who is using the tablet. Cheap (no network); call off the main thread. */

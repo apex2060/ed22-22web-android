@@ -29,6 +29,12 @@ It also adds:
 - **Address bar:** when focused it takes the whole toolbar and the other buttons hide, and only Reload shows; they come back on blur (Go, Back, Reload, or tapping the page).
 - **Icon:** `branding/22web-logo.png` → `python3 tools/make_icons.py` (all mipmap densities, adaptive + round icon, in-app logo; `--ico out.ico` also makes the Windows icon).
 
+### `window.ed22` on ed22.org pages
+ed22.org pages get a read-only `window.ed22` (parent uid, the child's id and name from Little Explorer's app bridge
+`getCurrentChild`, the 22 Web tool's time state from `getToolInstance`, the version and the child's last 20 pages without query
+strings) from a document-start script limited to `https://ed22.org` / `https://*.ed22.org`, plus an `ed22:ready` event (again when
+the child changes). No tokens, PIN or email. Spec: [docs/window-ed22.md](docs/window-ed22.md).
+
 ## Building the APK
 
 ### GitHub (this repository)

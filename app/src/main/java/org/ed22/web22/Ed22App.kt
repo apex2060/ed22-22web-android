@@ -103,6 +103,40 @@ class Ed22App : Application() {
         }
     }
 
+    // ---------------- window.ed22 on ed22.org pages (core/SiteContext, docs/window-ed22.md) ----------------
+
+    private data class SiteInfo(val sid: String, val name: String, val tool: Map<String, Any?>?, val uid: String, val at: Long)
+    @Volatile private var siteInfo: SiteInfo? = null
+
+    /**
+     * The child's name + 22 Web tool from Little Explorer (getCurrentChild / getToolInstance) and the parent's uid (the site token
+     * hand-off), cached 5 minutes per child. Off the main thread.
+     */
+    private fun site(): SiteInfo? {
+        val sid = studentId
+        if (sid.isEmpty()) return null
+        siteInfo?.let { if (it.sid == sid && System.currentTimeMillis() - it.at < 5 * 60_000) return it }
+        val child = KioskLink.request(this, "getCurrentChild")
+        val name = (child?.get("studentId") as? String)?.takeIf { it == sid }?.let { child["name"] as? String }.orEmpty()
+        val tool = org.ed22.web22.core.SiteContext.tool(KioskLink.request(this, "getToolInstance", mapOf("studentId" to sid)))
+        val uid = try { KioskLink.siteToken(this)?.second } catch (e: Exception) { null }.orEmpty()
+        return SiteInfo(sid, name, tool, uid, System.currentTimeMillis()).also { siteInfo = it }
+    }
+
+    /** window.ed22 for the current child (null = none). Reads the local log and may ask the kiosk: off the main thread. */
+    fun siteContext(): Map<String, Any?>? {
+        val info = site() ?: return null
+        val today = log.localDate(System.currentTimeMillis())
+        val dates = log.listSegmentDates().filter { it <= today }.takeLast(3).reversed()
+        val entries = ArrayList<SecureLog.Entry>()
+        for (d in dates) {
+            entries += log.readSegment(d).filter { it.type == "visit" }
+            if (entries.count { it.data["studentId"] == info.sid } >= org.ed22.web22.core.SiteContext.HISTORY_MAX) break
+        }
+        return org.ed22.web22.core.SiteContext.build(info.uid, info.sid, info.name, info.tool, BuildConfig.VERSION_NAME,
+            org.ed22.web22.core.SiteContext.history(entries, info.sid))
+    }
+
     /** Re-reads managed configuration (policy changes apply without a restart). */
     fun refreshConfig() {
         config = AppConfig.load(this)
