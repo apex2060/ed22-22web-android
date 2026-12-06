@@ -26,6 +26,7 @@ const { accessOf, ACCESS_TYPES } = require('./policy');
 const F = require('./imagefilter');
 const { ImageGuard, Classifier } = require('./imageguard');
 const crypto = require('crypto');
+const { buildSiteContext, siteReply } = require('./sitecontext');
 
 const UI_HEIGHT = 86;
 const PARTITION = 'persist:22web';
@@ -160,6 +161,7 @@ function createTab(url = HOME_URL, { activate = true } = {}) {
       nodeIntegration: false,
       devTools: !!config.allowDevTools,
       safeDialogs: true,
+      preload: path.join(__dirname, '..', 'preload', 'site-preload.js'), // window.ed22 on ed22.org pages only
     },
   });
   const tab = { id, view, lastLogged: null, favicon: null, lastNav: null, gen: 0, covered: false };
@@ -414,6 +416,10 @@ async function ensureProfile() {
       session.email = info.email;
       changed = true;
     }
+    if (typeof info.name === 'string' && info.name !== (session.name || '')) {
+      session.name = info.name; // window.ed22.profile.displayName
+      changed = true;
+    }
     if (changed) persist();
   } catch {
     /* leave whatever we already have */
@@ -447,6 +453,38 @@ function attachSiteAuth(wc) {
   const inject = () => { injectSiteAuth(wc).catch(() => {}); };
   wc.on('dom-ready', inject);
   wc.on('did-finish-load', inject);
+  wc.on('dom-ready', () => fireEd22Ready(wc));
+}
+
+// ---------------- window.ed22 on ed22.org pages (sitecontext.js, src/preload/site-preload.js) ----------------
+
+function siteContext() {
+  if (!ready()) return null;
+  const now = Date.now();
+  const sid = session.studentId;
+  const t = session.time && session.time.sid === sid ? session.time : null;
+  let used = null;
+  try {
+    used = (usage ? usage.minutes(sid, new Date(new Date(now).toDateString()).getTime(), now) : 0) + (t && t.date === dayKeyOf(now) ? t.tablets || 0 : 0);
+  } catch { used = null; }
+  let historyRows = [];
+  try { historyRows = history ? history.query({ studentId: sid, limit: 60 }) : []; } catch { historyRows = []; }
+  return buildSiteContext({ session, version: app.getVersion(), historyRows, settings: t ? t.settings : null, state: timeNow, usedMinutes: used, bookmarks: [] });
+}
+
+// Sync answer to the tab preload: the context only for the main frame of one of our tabs on an ed22.org page.
+ipcMain.on('ed22:site', (e) => {
+  e.returnValue = siteReply(e, {
+    isTab: (wc) => [...tabs.values()].some((t) => t.view.webContents === wc),
+    isSite: isEd22SiteUrl,
+    build: siteContext,
+  });
+});
+
+/** window.dispatchEvent(new CustomEvent('ed22:ready', {detail: window.ed22})) in the page, after DOMContentLoaded. */
+function fireEd22Ready(wc) {
+  if (!wc || wc.isDestroyed() || !ready() || !isEd22SiteUrl(wc.getURL())) return;
+  wc.executeJavaScript("window.ed22 && window.dispatchEvent(new CustomEvent('ed22:ready', { detail: window.ed22 }))").catch(() => {});
 }
 
 /** Sign ed22.org pages in as the same parent, using firebase.auth().signInWithCustomToken (what the site already uses). */
