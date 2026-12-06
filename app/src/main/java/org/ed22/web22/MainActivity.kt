@@ -38,9 +38,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.net.URLEncoder
+import org.ed22.web22.core.Json
 import org.ed22.web22.core.Policy
+import org.ed22.web22.core.SiteContext
 import org.ed22.web22.core.Tracker
 import org.ed22.web22.core.asMap
 import org.ed22.web22.core.asNum
@@ -62,6 +67,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var currentUrl = ""
     private var lastLogged: String? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    // window.ed22 (SiteContext): the document-start script for ed22.org pages and what it was built from (UI thread only).
+    private var siteScript: ScriptHandler? = null
+    private var siteCtx: Map<String, Any?>? = null
+    private var siteJson: String? = null
+    private val siteRefresh = Runnable { refreshSite() }
 
     private var ticks = 0
     private val ticker = object : Runnable {
@@ -197,6 +207,8 @@ class MainActivity : AppCompatActivity() {
                 currentUrl = url
                 guard?.onNavigation()
                 updateAddress(url)
+                // Old WebViews without document-start scripts: set window.ed22 as early as we can.
+                if (siteScript == null && siteCtx != null && Policy.isEd22Page(url)) view.evaluateJavascript(SiteContext.script(siteCtx, false), null)
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -290,6 +302,7 @@ class MainActivity : AppCompatActivity() {
         val clean = Policy.sanitizeForLog(url, app.config.logFullUrl)
         if (clean == lastLogged) return
         lastLogged = clean
+        handler.removeCallbacks(siteRefresh); handler.postDelayed(siteRefresh, 1_500) // window.ed22.browser.history for the next page
         val host = Policy.hostOf(url)
         app.log.append("visit", mapOf("url" to clean, "host" to host, "category" to app.categorizer.categorize(host), "studentId" to app.studentId))
     }
@@ -319,6 +332,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshChild() {
         io.execute { try { app.refreshChild() } catch (e: Exception) { } }
+        refreshSite()
+    }
+
+    // ---------------- window.ed22 on ed22.org pages (core/SiteContext, docs/window-ed22.md) ----------------
+
+    /** Rebuilds window.ed22 off the main thread (child, tool, last pages), then installs it for the next ed22.org page load. */
+    private fun refreshSite() {
+        io.execute {
+            val ctx = try { app.siteContext() } catch (e: Exception) { null }
+            val json = ctx?.let { Json.encode(it) }
+            runOnUiThread { if (!isFinishing && !isDestroyed && ::web.isInitialized) applySite(ctx, json) }
+        }
+    }
+
+    private fun applySite(ctx: Map<String, Any?>?, json: String?) {
+        if (json == siteJson) return
+        val childOf = { c: Map<String, Any?>? -> (c?.get("child") as? Map<*, *>)?.get("id") as? String }
+        val childChanged = childOf(ctx) != childOf(siteCtx)
+        siteCtx = ctx; siteJson = json
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            siteScript?.remove()
+            siteScript = if (ctx == null) null else try { WebViewCompat.addDocumentStartJavaScript(web, SiteContext.script(ctx, false), SiteContext.ORIGINS) } catch (e: Exception) { null }
+        }
+        // The child changed (or the first answer came after the page loaded): replace it on the open page and fire ed22:ready.
+        if (childChanged && Policy.isEd22Page(web.url ?: "")) web.evaluateJavascript(SiteContext.script(ctx, true), null)
     }
 
     // ---------------- "My time" transparency panel ----------------
@@ -401,6 +439,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(siteRefresh)
         io.shutdownNow()
         guard?.shutdown()
         if (isFinishing) app.log.append("app_stop", emptyMap())
