@@ -6,7 +6,9 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths-ignore: ['windows/**', 'docs/**']   # Windows-only / docs merges don't build or release an APK
   pull_request:
+    paths-ignore: ['windows/**', 'docs/**']
   workflow_dispatch:
 
 permissions:

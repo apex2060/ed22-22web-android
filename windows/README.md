@@ -9,6 +9,12 @@
 
 ---
 
+## What's new in 1.3.0
+- ed22.org pages get `window.ed22` (the parent's uid and name, the chosen child, the 22 Web screen-time rules and state, the
+  version, and the child's last 20 pages without query strings), set before the page's scripts run, plus an `ed22:ready` event.
+  No tokens, PIN or email. Spec: [docs/window-ed22.md](../docs/window-ed22.md). Smoke test:
+  `xvfb-run -a npx electron --no-sandbox test/electron/site-preload.smoke.js`.
+
 ## What's new in 1.2.0
 
 The rules Little Explorer applies on Android tablets now apply inside 22Web on Windows.
