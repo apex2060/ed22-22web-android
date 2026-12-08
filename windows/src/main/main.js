@@ -315,7 +315,13 @@ function removeMenu() {
 }
 
 function createWindow() {
-  win = new BaseWindow({ width: 1280, height: 840, minWidth: 640, minHeight: 400, title: '22Web', backgroundColor: '#ffffff', autoHideMenuBar: true });
+  // Unpackaged runs read the repo icon. A packaged Windows build embeds the same
+  // file in the exe (see package.json build.win.icon); the window uses that icon
+  // when this path is not on disk.
+  const opts = { width: 1280, height: 840, minWidth: 640, minHeight: 400, title: '22Web', backgroundColor: '#ffffff', autoHideMenuBar: true };
+  const iconPath = path.join(__dirname, '..', '..', 'assets', 'icon.ico');
+  if (fs.existsSync(iconPath)) opts.icon = iconPath;
+  win = new BaseWindow(opts);
   if (typeof win.removeMenu === 'function') win.removeMenu();
   if (typeof win.setMenuBarVisibility === 'function') win.setMenuBarVisibility(false);
   uiView = new WebContentsView({

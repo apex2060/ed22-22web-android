@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Builds every 22 Web icon from branding/22web-logo.png (square, white background) and wires them in.
 
-  python3 tools/make_icons.py            # Android mipmaps + adaptive/round icon + in-app logo
-  python3 tools/make_icons.py --ico OUT  # also a Windows .ico (16-256 px) for the desktop app
+  python3 tools/make_icons.py                              # Android mipmaps + adaptive/round icon + in-app logo
+  python3 tools/make_icons.py --ico windows/assets/icon.ico  # Windows exe and window icon (16-256 px)
 
 Idempotent: re-running with a new logo just regenerates the files.
 """
