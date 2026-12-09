@@ -155,25 +155,27 @@ test('policy: blocking, SafeSearch and URL sanitising', () => {
   assert.equal(sanitizeUrlForLog('https://site.example/a?q=1', true), 'https://site.example/a?q=1');
 });
 
-test('tracker counts only engaged time, caps sleep gaps', () => {
+test('tracker counts all open time (focused or not, idle or not), nothing without a child, caps sleep gaps', () => {
   let now = Date.now();
   const dir = tmp();
   const log = new SecureLog({ dir, key: KEY, now: () => now });
   let active = { host: 'www.khanacademy.org', focused: true, audible: false };
   let idle = 0;
   const tr = new Tracker({ log, categorizer: new Categorizer(), getActive: () => active, getIdleSeconds: () => idle, tickMs: 5000, flushMs: 60000, now: () => now });
-  for (let i = 0; i < 12; i++) { now += 5000; tr.tick(); } // 60s engaged
+  for (let i = 0; i < 12; i++) { now += 5000; tr.tick(); } // 60s focused
   idle = 300;
-  for (let i = 0; i < 12; i++) { now += 5000; tr.tick(); } // idle: not counted
-  active = { host: 'www.youtube.com', focused: false, audible: true };
-  for (let i = 0; i < 6; i++) { now += 5000; tr.tick(); } // audio: counted
+  for (let i = 0; i < 12; i++) { now += 5000; tr.tick(); } // idle: still counted
+  active = { host: 'www.youtube.com', focused: false, audible: false };
+  for (let i = 0; i < 6; i++) { now += 5000; tr.tick(); } // unfocused / minimized, not even audible: counted
   now += 3 * 3600 * 1000; tr.tick(); // sleep gap: capped at 15s
+  active = null; // no child chosen (or no page): nothing is counted
+  for (let i = 0; i < 12; i++) { now += 5000; tr.tick(); }
   tr.flush();
   const time = [];
   log.scan((e) => e.type === 'time' && time.push(e));
   const sum = (h) => time.filter((e) => e.data.host === h).reduce((a, e) => a + e.data.seconds, 0);
-  assert.equal(sum('www.khanacademy.org'), 60);
-  assert.ok(sum('www.youtube.com') >= 30 && sum('www.youtube.com') <= 45);
+  assert.equal(sum('www.khanacademy.org'), 120);
+  assert.equal(sum('www.youtube.com'), 45);
 });
 
 test('reporter sends each completed day once, with integrity data', async () => {

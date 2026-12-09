@@ -15,14 +15,14 @@ const { SecureLog } = require('./securelog');
 const { Categorizer } = require('./categories');
 const { Tracker } = require('./tracker');
 const { Reporter } = require('./reporter');
-const { applyPolicies, sanitizeUrlForLog, hostOf, blockReason } = require('./policy');
+const { applyPolicies, sanitizeUrlForLog, hostOf, blockReason, stripHeadless } = require('./policy');
 const { loadOrCreateKey } = require('./keystore');
 const { Ed22Client, AuthError, uidFromIdToken } = require('./ed22auth');
 const { SessionStore } = require('./session');
 const { HistoryStore } = require('./history');
 const { HistorySync } = require('./historySync');
 const pinlib = require('./parentpin');
-const { settingsOf, Usage, timeState, tabletMinutes, EXTRA_MS } = require('./screentime');
+const { settingsOf, Usage, timeState, tabletMinutes, countableMs, EXTRA_MS } = require('./screentime');
 const { accessOf, ACCESS_TYPES } = require('./policy');
 const F = require('./imagefilter');
 const { ImageGuard, Classifier } = require('./imageguard');
@@ -227,7 +227,7 @@ function createTab(url = HOME_URL, { activate = true } = {}) {
 /** Full-URL history entry for every main-frame navigation, SPA/in-page ones included. */
 function recordNav(tab, url, kind, title) {
   if (!history || !ready()) return;
-  const ref = history.recordNav({ studentId: session.studentId, url, title, kind, tab: tab.id });
+  const ref = history.recordNav({ studentId: session.studentId, url: stripHeadless(url), title, kind, tab: tab.id });
   if (ref) tab.lastNav = ref;
 }
 
@@ -875,15 +875,14 @@ function updateTime(now) {
   if (key(prev) !== key(timeNow)) pushState();
 }
 
-/** Every 5 s: count active time (window in front, someone at the keyboard/mouse or sound playing), then recheck. */
+/** Every 5 s: count the time since the last tick while a child is chosen (focused or not, see countableMs), then recheck. */
 let timeTicks = 0;
 function timeTick() {
   const now = Date.now();
-  const wc = activeWc();
-  if (ready() && win && !win.isMinimized() && win.isFocused() && wc && lastTimeTick
-    && (powerMonitor.getSystemIdleTime() < config.idleThresholdSec || wc.isCurrentlyAudible())) {
-    usage.add(session.studentId, now, Math.min(now - lastTimeTick, 10000));
-  }
+  // Ryan (Dec 9): every moment the app is open with a child chosen counts, whether the window is focused, behind another
+  // window or minimized, and whether or not anyone is touching the keyboard (a movie left playing is still use).
+  const ms = countableMs({ ready: ready(), now, last: lastTimeTick });
+  if (ms > 0) usage.add(session.studentId, now, ms);
   lastTimeTick = now;
   updateTime(now);
   if (++timeTicks % 12 === 0) usage.save();
@@ -1121,6 +1120,13 @@ app.whenReady().then(async () => {
   for (const ev of ['suspend', 'lock-screen', 'shutdown']) powerMonitor.on(ev, () => tracker.flush());
 
   config._timeBlock = () => (ready() && timeNow && !timeNow.allowed ? `time_${timeNow.why}` : null);
+  // Lock to Ed22: on from the managed file (default true) or for one child (appAccess['org~ed22~web22'].lockToEd22 === true).
+  // Before a child is chosen nothing browses, so the managed value alone decides.
+  config._lock = () => {
+    const t = session && session.studentId && session.time && session.time.sid === session.studentId ? session.time : null;
+    const child = !!(t && t.settings && t.settings.lockToEd22);
+    return config.lockToEd22 || child ? config.lockAllowedPaths : null;
+  };
   config._access = (type) => accessOf(type, session && session.access, config);
   usage = new Usage(path.join(app.getPath('userData'), 'ed22-screentime.json'));
   setInterval(timeTick, 5000);

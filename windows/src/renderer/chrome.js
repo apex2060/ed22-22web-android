@@ -173,6 +173,7 @@ async function openParent() {
   api.setPanel(true);
   parentEl.hidden = false;
   showParentSection('pin');
+  $('parenttitle').textContent = parentTitle(''); // no stale name; the current child's name is filled in below
   $('pinerr').textContent = '';
   $('nopinactions').hidden = true;
   $('pininput').value = '';
@@ -181,6 +182,7 @@ async function openParent() {
   try {
     const info = await api.parent.info();
     showAccount(info && info.email);
+    $('parenttitle').textContent = parentTitle(info && info.student && info.student.name); // "Parent area: <child>"
   } catch { /* leave blank */ }
   setTimeout(() => $('pininput').focus(), 0);
 }

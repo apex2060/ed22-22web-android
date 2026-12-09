@@ -28,8 +28,69 @@ function isParentMePath(pathname) {
   return p === '/me' || p.startsWith('/me/');
 }
 
-/** Returns a reason string if the URL must be blocked, otherwise null. */
-function blockReason(url, config) {
+/** The one host the lock allows, and the paths it allows there by default (/me is not listed: it is the parent's page, see isParentMePath). */
+const LOCK_HOST = 'us.ed22.org';
+const DEFAULT_LOCK_PATHS = Object.freeze(['/browser', '/studio']);
+
+/** Clean a configured path list: '/x' entries only, lower-case, no trailing slash, max 20. Empty or bad input gives the default. */
+function cleanLockPaths(list) {
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const p = String(raw || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (/^\/[a-z0-9._~%\-\/]*$/.test(p) && p.length > 1 && p.length <= 100 && !out.includes(p)) out.push(p);
+    if (out.length >= 20) break;
+  }
+  return out.length ? out : [...DEFAULT_LOCK_PATHS];
+}
+
+/** True when pathname is one of the allowed paths or below it ("/browser", "/browser/x"; not "/browserx"). Query strings and hashes are not part of a pathname. */
+function pathAllowed(pathname, paths) {
+  let p = String(pathname || '');
+  try { p = decodeURIComponent(p); } catch { /* keep raw */ }
+  p = p.toLowerCase().replace(/\/+$/, '') || '/';
+  if (p.split(/[\/\\]/).some((seg) => seg === '..' || seg === '.')) return false; // "/browser/..%2fme" must not slip through
+  return cleanLockPaths(paths).some((a) => p === a || p.startsWith(a + '/'));
+}
+
+/** Lock to Ed22: only https://us.ed22.org and only the allowed paths (any query string or hash). */
+function lockAllows(url, paths) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== LOCK_HOST || u.port) return false;
+  if (u.username || u.password) return false;
+  return pathAllowed(u.pathname, paths);
+}
+
+/**
+ * ed22.org pages (https://ed22.org and https://*.ed22.org) always carry exactly one headless=1, so the site's own toolbar stays
+ * hidden (this app has its own). Other query parameters (raw, in order) and the hash are kept. Any other headless parameter
+ * (headless=true, headless=0, a second one) is replaced. Returns the same string when nothing has to change, so it never loops.
+ * Other hosts and non-http(s) URLs are returned unchanged.
+ */
+function withHeadless(url) {
+  let u;
+  try { u = new URL(url); } catch { return url; }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !isEd22Host(u.hostname)) return url;
+  const parts = u.search.replace(/^\?/, '').split('&').filter(Boolean);
+  const isH = (x) => x.split('=')[0].toLowerCase() === 'headless';
+  const hs = parts.filter(isH);
+  if (hs.length === 1 && hs[0] === 'headless=1') return url;
+  u.search = '?' + [...parts.filter((x) => !isH(x)), 'headless=1'].join('&');
+  return u.toString();
+}
+
+/** The reverse, for bookmarks and anything stored: removes every headless parameter from an ed22.org URL. */
+function stripHeadless(url) {
+  let u;
+  try { u = new URL(url); } catch { return url; }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !isEd22Host(u.hostname) || !/(^|[?&])headless(=|&|$)/i.test(u.search)) return url;
+  const rest = u.search.replace(/^\?/, '').split('&').filter((x) => x && x.split('=')[0].toLowerCase() !== 'headless');
+  u.search = rest.length ? '?' + rest.join('&') : '';
+  return u.toString();
+}
+
+/** Returns a reason string if the URL must be blocked, otherwise null. opts.subFrame: the request is for an iframe (the lock only limits pages the child navigates to). */
+function blockReason(url, config, opts = {}) {
   let u;
   try {
     u = new URL(url);
@@ -43,6 +104,12 @@ function blockReason(url, config) {
   // This must run before alwaysAllowHosts, which would otherwise let us.ed22.org/me through.
   // Home (/browser) and other ed22 paths stay allowed.
   if (isEd22Host(host) && isParentMePath(u.pathname)) return 'parent_page';
+  // Lock to Ed22 (config._lock() returns the allowed path list while the lock is on, else null): the child can only
+  // navigate to https://us.ed22.org/<allowed path>. It goes before alwaysAllowHosts so other ed22.org hosts are shut too.
+  if (!opts.subFrame && typeof config._lock === 'function') {
+    const paths = config._lock();
+    if (paths && !lockAllows(url, paths)) return 'locked_to_ed22';
+  }
   // Out of screen time: everything but ed22.org (Home /browser included) waits, like the tablet.
   if (!isEd22Host(host) && typeof config._timeBlock === 'function') {
     const t = config._timeBlock();
@@ -68,7 +135,7 @@ function sanitizeUrlForLog(url, logFullUrl) {
       u.search = '';
       u.hash = '';
     }
-    return u.toString();
+    return stripHeadless(u.toString());
   } catch {
     return '';
   }
@@ -108,7 +175,7 @@ function applyPolicies(ses, config, hooks) {
     // No mixed content (Android: MIXED_CONTENT_NEVER_ALLOW): an https page loads nothing over plain http.
     if (details.resourceType !== 'mainFrame' && /^http:/i.test(details.url) && isHttpsPage(details)) return cb({ cancel: true });
     if (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame') {
-      const reason = blockReason(details.url, config);
+      const reason = blockReason(details.url, config, { subFrame: details.resourceType === 'subFrame' });
       if (reason) {
         if (details.resourceType === 'mainFrame') hooks.onBlocked({ url: details.url, reason, webContentsId: details.webContentsId });
         return cb({ cancel: true });
@@ -116,6 +183,11 @@ function applyPolicies(ses, config, hooks) {
       if (config.enforceSafeSearch) {
         const r = safeSearchRedirect(details.url);
         if (r) return cb({ redirectURL: r });
+      }
+      // ed22.org pages get headless=1 before they load (one request, no second load). A plain GET only: a form POST is left alone.
+      if (config.ed22Headless !== false && details.resourceType === 'mainFrame' && (!details.method || details.method === 'GET')) {
+        const h = withHeadless(details.url);
+        if (h !== details.url) return cb({ redirectURL: h });
       }
     }
     cb({});
@@ -186,4 +258,4 @@ function accessOf(type, parentChoice, config) {
   return config && ok(config[k]) ? config[k] : 'allow';
 }
 
-module.exports = { deviceTypes, accessOf, ACCESS_TYPES, isHttpsPage, applyPolicies, blockReason, sanitizeUrlForLog, safeSearchRedirect, hostOf, matchesHost, isEd22Host, isParentMePath };
+module.exports = { LOCK_HOST, DEFAULT_LOCK_PATHS, cleanLockPaths, pathAllowed, lockAllows, withHeadless, stripHeadless, deviceTypes, accessOf, ACCESS_TYPES, isHttpsPage, applyPolicies, blockReason, sanitizeUrlForLog, safeSearchRedirect, hostOf, matchesHost, isEd22Host, isParentMePath };

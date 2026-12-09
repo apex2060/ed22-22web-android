@@ -20,13 +20,18 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { stripHeadless } = require('./policy');
 
 const MENU_MAX = 20;
 const WINDOW_MAX = 100;
 const MAX_STORED = 200;
 const MAX_ATTEMPTS = 8;
 
-/** http(s) URL: lower-case host, no username, password, hash, or default port. '' when it isn't a page we can save. */
+/**
+ * http(s) URL: lower-case host, no username, password, hash, or default port, and (ed22.org pages) no headless parameter,
+ * because the browser adds ?headless=1 itself: the saved URL and the bookmark id stay what they were before it did.
+ * '' when it isn't a page we can save.
+ */
 function normalizeUrl(raw) {
   let u;
   try {
@@ -38,6 +43,7 @@ function normalizeUrl(raw) {
   u.username = '';
   u.password = '';
   u.hash = '';
+  u = new URL(stripHeadless(u.href));
   let href;
   if (u.hostname.endsWith('.')) {
     const host = u.hostname.replace(/\.+$/g, '');
