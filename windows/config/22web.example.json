@@ -24,7 +24,7 @@
   "blockDownloads": false,
   "blockedDownloadExtensions": ["exe", "msi", "bat", "cmd", "scr", "ps1", "vbs", "dmg", "pkg", "apk"],
 
-  "lockToEd22": true,
+  "lockToEd22": false,
   "lockAllowedPaths": ["/browser", "/studio"],
   "ed22Headless": true,
 
