@@ -7,7 +7,7 @@
  *   {v: 1, profile: {uid, displayName}, child: {id, name},
  *    tool: {id, off, allowed, why, leftMs, next, usedTodayMs, rules, deviceTime} | null,
  *    browser: {version, platform: 'windows', history: [{url, title, at}] (newest first, max 20, no query/hash),
- *             bookmarks: [{url, title, img}] (this parent's saved pages, newest first, max 100)}}
+ *             bookmarks: [{url, title, img}] (this child's saved pages, newest first, max 100)}}
  *
  * Never: tokens, the parent PIN, the parent's email, the refresh token, install/device ids.
  */

@@ -275,12 +275,12 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 1, 0, R.string.back).isEnabled = web.canGoBack()
         menu.menu.add(0, 2, 1, R.string.forward).isEnabled = web.canGoForward()
         val page = web.url ?: ""
-        val uid = app.parentUid.ifEmpty { app.bookmarks.anyUid() }
-        val canSave = Bookmarks.normalizeUrl(page).isNotEmpty()
-        val saved = canSave && app.bookmarks.has(uid, page)
+        val sid = app.studentId
+        val canSave = Bookmarks.normalizeUrl(page).isNotEmpty() && Bookmarks.okStudent(sid)
+        val saved = canSave && app.bookmarks.has(sid, page)
         menu.menu.add(0, 3, 2, if (saved) R.string.bookmark_remove else R.string.bookmark_add).isEnabled = canSave
         val sub = menu.menu.addSubMenu(0, 4, 3, R.string.bookmarks)
-        val items = app.bookmarks.menuItems(uid)
+        val items = app.bookmarks.menuItems(sid)
         if (items.isEmpty()) sub.add(1, 5, 0, R.string.bookmarks_empty).isEnabled = false
         else items.forEachIndexed { i, b ->
             val title = (b["title"] as? String).orEmpty()
@@ -303,11 +303,12 @@ class MainActivity : AppCompatActivity() {
     private fun toggleBookmark() {
         val page = web.url ?: return
         if (Bookmarks.normalizeUrl(page).isEmpty()) return
-        val uidHint = app.parentUid.ifEmpty { app.bookmarks.anyUid() }
-        if (app.bookmarks.has(uidHint, page)) {
+        val sid = app.studentId
+        if (!Bookmarks.okStudent(sid)) return
+        if (app.bookmarks.has(sid, page)) {
             io.execute {
-                val uid = app.ensureParentUid().ifEmpty { uidHint }
-                if (uid.isNotEmpty()) app.bookmarks.remove(uid, page)
+                val who = app.studentId
+                if (Bookmarks.okStudent(who)) app.bookmarks.remove(who, page)
                 try { app.bookmarks.flush() } catch (e: Exception) { }
                 refreshSite()
             }
@@ -318,8 +319,8 @@ class MainActivity : AppCompatActivity() {
         web.evaluateJavascript(Bookmarks.PAGE_IMAGE_JS) { raw ->
             val img = Bookmarks.imageFromJs(raw, platform)
             io.execute {
-                val uid = app.ensureParentUid()
-                if (uid.isNotEmpty()) app.bookmarks.add(uid, app.studentId, page, title, img)
+                val who = app.studentId
+                if (Bookmarks.okStudent(who)) app.bookmarks.add(who, page, title, img)
                 try { app.bookmarks.flush() } catch (e: Exception) { }
                 refreshSite()
             }
@@ -383,8 +384,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshChild() {
-        io.execute { try { app.refreshChild() } catch (e: Exception) { } }
-        refreshSite()
+        io.execute {
+            try { app.refreshChild() } catch (e: Exception) { }
+            refreshSite()
+        }
     }
 
     // ---------------- window.ed22 on ed22.org pages (core/SiteContext, docs/window-ed22.md) ----------------

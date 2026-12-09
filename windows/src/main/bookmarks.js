@@ -1,15 +1,21 @@
 'use strict';
 /**
- * Bookmarks for 22 Web (Windows). One document per page on the signed-in parent's profile:
+ * Bookmarks for 22 Web (Windows). One document per page on that child's student record:
  *
- *   profile/{parentUid}/bookmarks/{id}
+ *   students/{studentId}/team/portfolio/bookmarks/{id}
  *   id = hex SHA-256 of the normalized URL
  *   { url, title, img, createdAt (timestamp), studentId }
  *
+ * students/{studentId}/bookmarks/{id} matches role "bookmarks", allowed only when that role is in
+ * student.team[uid].roles. A parent on the team does not have that role, so the write is denied.
+ * students/{studentId}/team/bookmarks/{id} is not a document path (five segments). History already writes
+ * students/{studentId}/team/portfolio/activity/{docId}, which the same rule allows for anyone on the team
+ * (role == "team" and student.team[uid] != null). Bookmarks are the sibling collection.
+ * profile/{parentUid}/bookmarks is not read or written. Rules are not changed here.
+ *
  * img is an http(s) URL (og:image, otherwise the browser favicon, otherwise the page's icon), never image bytes.
- * The same normalized URL updates the same document, so bookmarking a page twice does not create a second one.
- * A local copy is shown while offline; puts and deletes stay queued and retry. PERMISSION_DENIED is not retried.
- * Firestore rules for this path are not in this repo.
+ * The same normalized URL is the same document for that child. Each child's local copy and upload queue are
+ * separate. PERMISSION_DENIED is not retried. The write still uses the signed-in parent's ID token.
  */
 const fs = require('fs');
 const path = require('path');
@@ -50,11 +56,21 @@ function bookmarkId(url) {
   return crypto.createHash('sha256').update(n).digest('hex');
 }
 
-function bookmarkPath(uid, id) {
-  uid = String(uid || '');
-  if (!uid || uid.length > 128 || uid.includes('/') || /\s/.test(uid)) return '';
-  if (!/^[a-f0-9]{64}$/.test(id || '')) return '';
-  return `profile/${uid}/bookmarks/${id}`;
+function studentOk(studentId) {
+  studentId = String(studentId || '');
+  return !!(studentId && studentId.length <= 128 && !studentId.includes('/') && !/\s/.test(studentId));
+}
+
+/** Collection students/{studentId}/team/portfolio/bookmarks, or '' when the id is not usable. */
+function bookmarkCollection(studentId) {
+  if (!studentOk(studentId)) return '';
+  return `students/${studentId}/team/portfolio/bookmarks`;
+}
+
+function bookmarkPath(studentId, id) {
+  const c = bookmarkCollection(studentId);
+  if (!c || !/^[a-f0-9]{64}$/.test(id || '')) return '';
+  return `${c}/${id}`;
 }
 
 function cleanTitle(t) {
@@ -115,8 +131,8 @@ const PAGE_IMAGE_JS = `(function(){
 })()`;
 
 class BookmarkStore {
-  constructor({ file, getToken, getUid, put, del, list, now = () => Date.now() }) {
-    Object.assign(this, { file, getToken, getUid, put, del, list, now });
+  constructor({ file, getToken, getStudentId, put, del, list, now = () => Date.now() }) {
+    Object.assign(this, { file, getToken, getStudentId, put, del, list, now });
     this.timer = null;
     this.running = false;
     this.again = false;
@@ -146,25 +162,24 @@ class BookmarkStore {
     for (const m of Array.isArray(raw.bookmarks) ? raw.bookmarks : []) {
       const url = normalizeUrl(m && m.url);
       const id = bookmarkId(url);
-      const uid = m && typeof m.uid === 'string' ? m.uid : '';
-      if (!url || !id || !uid || uid.includes('/')) continue;
+      const studentId = m && typeof m.studentId === 'string' ? m.studentId : '';
+      if (!url || !id || !studentOk(studentId)) continue;
       bookmarks.push({
         id,
-        uid: uid.slice(0, 128),
+        studentId: studentId.slice(0, 128),
         url,
         title: cleanTitle(m.title),
         img: pickImage({ og: m.img }),
         createdAt: epoch(m.createdAt),
-        studentId: String(m.studentId || '').slice(0, 64),
         remote: m.remote === true,
       });
     }
     const pending = [];
     for (const m of Array.isArray(raw.pending) ? raw.pending : []) {
       if (!m || (m.op !== 'put' && m.op !== 'delete')) continue;
-      if (typeof m.uid !== 'string' || typeof m.id !== 'string') continue;
+      if (typeof m.studentId !== 'string' || typeof m.id !== 'string' || !studentOk(m.studentId)) continue;
       pending.push({
-        uid: m.uid,
+        studentId: m.studentId,
         id: m.id,
         op: m.op,
         attempts: Number(m.attempts) || 0,
@@ -184,77 +199,78 @@ class BookmarkStore {
     fs.renameSync(tmp, this.file);
   }
 
-  _trim(uid) {
+  _trim(studentId) {
     const s = this._load();
-    const mine = s.bookmarks.filter((b) => b.uid === uid).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const mine = s.bookmarks.filter((b) => b.studentId === studentId).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     if (mine.length <= MAX_STORED) return;
     const drop = new Set(mine.slice(MAX_STORED).map((b) => b.id));
-    s.bookmarks = s.bookmarks.filter((b) => !(b.uid === uid && drop.has(b.id) && !s.pending.some((p) => p.uid === uid && p.id === b.id)));
+    s.bookmarks = s.bookmarks.filter((b) => !(b.studentId === studentId && drop.has(b.id) && !s.pending.some((p) => p.studentId === studentId && p.id === b.id)));
   }
 
-  has(uid, url) {
+  has(studentId, url) {
     const id = bookmarkId(url);
-    if (!uid || !id) return false;
-    return this._load().bookmarks.some((b) => b.uid === uid && b.id === id);
+    if (!studentOk(studentId) || !id) return false;
+    return this._load().bookmarks.some((b) => b.studentId === studentId && b.id === id);
   }
 
-  /** [{url, title, img}] newest first, for window.ed22 and the menu. No studentId. */
-  publicList(uid) {
+  /** [{url, title, img}] newest first, for this child only. No studentId. */
+  publicList(studentId) {
+    if (!studentOk(studentId)) return [];
     return this._load().bookmarks
-      .filter((b) => b.uid === uid)
+      .filter((b) => b.studentId === studentId)
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
       .slice(0, WINDOW_MAX)
       .map((b) => ({ url: b.url, title: b.title || '', img: b.img || '' }));
   }
 
-  menuList(uid) {
-    return this.publicList(uid).slice(0, MENU_MAX);
+  menuList(studentId) {
+    return this.publicList(studentId).slice(0, MENU_MAX);
   }
 
-  add({ uid, studentId, url, title, img }) {
-    uid = String(uid || '');
+  add({ studentId, url, title, img }) {
+    studentId = String(studentId || '');
     const norm = normalizeUrl(url);
     const id = bookmarkId(norm);
-    if (!uid || uid.length > 128 || uid.includes('/') || /\s/.test(uid) || !id) return null;
+    if (!studentOk(studentId) || !id) return null;
     const s = this._load();
-    const existing = s.bookmarks.find((b) => b.uid === uid && b.id === id);
+    const sid = studentId.slice(0, 128);
+    const existing = s.bookmarks.find((b) => b.studentId === sid && b.id === id);
     if (existing) return null;
     const row = {
       id,
-      uid: uid.slice(0, 128),
+      studentId: sid,
       url: norm,
       title: cleanTitle(title),
       img: pickImage({ og: img }),
       createdAt: this.now(),
-      studentId: String(studentId || '').slice(0, 64),
       remote: false,
     };
     s.bookmarks.unshift(row);
-    s.pending = s.pending.filter((p) => !(p.uid === uid && p.id === id));
-    s.pending.push({ uid: row.uid, id, op: 'put', attempts: 0, denied: false, reason: '' });
-    this._trim(row.uid);
+    s.pending = s.pending.filter((p) => !(p.studentId === sid && p.id === id));
+    s.pending.push({ studentId: sid, id, op: 'put', attempts: 0, denied: false, reason: '' });
+    this._trim(sid);
     this._save();
     if (this.running) this.again = true;
     return row;
   }
 
-  remove(uid, url) {
+  remove(studentId, url) {
     const id = bookmarkId(url);
-    if (!uid || !id) return false;
+    if (!studentOk(studentId) || !id) return false;
     const s = this._load();
-    const row = s.bookmarks.find((b) => b.uid === uid && b.id === id);
+    const row = s.bookmarks.find((b) => b.studentId === studentId && b.id === id);
     if (!row) return false;
-    s.bookmarks = s.bookmarks.filter((b) => !(b.uid === uid && b.id === id));
-    s.pending = s.pending.filter((p) => !(p.uid === uid && p.id === id));
-    if (row.remote) s.pending.push({ uid, id, op: 'delete', attempts: 0, denied: false, reason: '' });
+    s.bookmarks = s.bookmarks.filter((b) => !(b.studentId === studentId && b.id === id));
+    s.pending = s.pending.filter((p) => !(p.studentId === studentId && p.id === id));
+    if (row.remote) s.pending.push({ studentId, id, op: 'delete', attempts: 0, denied: false, reason: '' });
     this._save();
     if (this.running) this.again = true;
     return true;
   }
 
-  /** 'added' | 'removed' | 'rejected'. Already saved -> remove. */
+  /** 'added' | 'removed' | 'rejected'. Already saved for this child -> remove. Another child's copy is left alone. */
   toggle(fields) {
-    if (this.has(fields.uid, fields.url)) return this.remove(fields.uid, fields.url) ? 'removed' : 'rejected';
+    if (this.has(fields.studentId, fields.url)) return this.remove(fields.studentId, fields.url) ? 'removed' : 'rejected';
     return this.add(fields) ? 'added' : 'rejected';
   }
 
@@ -303,7 +319,7 @@ class BookmarkStore {
     const justDeleted = new Set();
     const work = s.pending.filter((p) => !p.denied && p.attempts < MAX_ATTEMPTS);
     for (const item of work) {
-      const docPath = bookmarkPath(item.uid, item.id);
+      const docPath = bookmarkPath(item.studentId, item.id);
       if (!docPath) {
         item.denied = true;
         item.reason = 'bad_path';
@@ -318,9 +334,9 @@ class BookmarkStore {
         } catch {
           res = { ok: false, reason: 'network' };
         }
-        if (res && res.ok) justDeleted.add(`${item.uid}|${item.id}`);
+        if (res && res.ok) justDeleted.add(`${item.studentId}|${item.id}`);
       } else {
-        const row = s.bookmarks.find((b) => b.uid === item.uid && b.id === item.id);
+        const row = s.bookmarks.find((b) => b.studentId === item.studentId && b.id === item.id);
         if (!row) {
           item.done = true;
           continue;
@@ -332,7 +348,7 @@ class BookmarkStore {
         }
         if (res && res.ok) {
           row.remote = true;
-          justPut.add(`${item.uid}|${item.id}`);
+          justPut.add(`${item.studentId}|${item.id}`);
         }
       }
       if (res && res.ok) {
@@ -348,15 +364,15 @@ class BookmarkStore {
       }
     }
     s.pending = s.pending.filter((p) => !p.done);
-    const uids = new Set();
-    const current = this.getUid ? this.getUid() : '';
-    if (current) uids.add(current);
-    for (const b of s.bookmarks) if (b.uid) uids.add(b.uid);
-    for (const p of s.pending) if (p.uid) uids.add(p.uid);
-    for (const uid of uids) {
+    const students = new Set();
+    const current = this.getStudentId ? this.getStudentId() : '';
+    if (studentOk(current)) students.add(current);
+    for (const b of s.bookmarks) if (studentOk(b.studentId)) students.add(b.studentId);
+    for (const p of s.pending) if (studentOk(p.studentId)) students.add(p.studentId);
+    for (const studentId of students) {
       let listed;
       try {
-        listed = await this.list(token, uid);
+        listed = await this.list(token, studentId);
       } catch {
         listed = null;
       }
@@ -364,13 +380,13 @@ class BookmarkStore {
         if (listed && listed.denied) denied++;
         continue;
       }
-      this._merge(uid, listed.docs || [], justPut, justDeleted);
+      this._merge(studentId, listed.docs || [], justPut, justDeleted);
     }
     this._save();
     return { uploaded, failed, denied, queued: s.pending.filter((p) => !p.denied).length };
   }
 
-  _merge(uid, docs, justPut, justDeleted) {
+  _merge(studentId, docs, justPut, justDeleted) {
     const s = this.state;
     const remote = new Map();
     for (const d of docs) {
@@ -378,14 +394,14 @@ class BookmarkStore {
       if (!url) continue;
       const id = bookmarkId(url);
       if (d.id && d.id !== id) continue;
-      if (justDeleted.has(`${uid}|${id}`)) continue;
+      if (justDeleted.has(`${studentId}|${id}`)) continue;
       remote.set(id, d);
     }
-    const pendingOf = (id) => s.pending.find((p) => p.uid === uid && p.id === id && !p.denied);
+    const pendingOf = (id) => s.pending.find((p) => p.studentId === studentId && p.id === id && !p.denied);
     const kept = [];
     const seen = new Set();
     for (const b of s.bookmarks) {
-      if (b.uid !== uid) {
+      if (b.studentId !== studentId) {
         kept.push(b);
         continue;
       }
@@ -396,12 +412,12 @@ class BookmarkStore {
         continue;
       }
       if (remote.has(b.id)) {
-        kept.push(this._fromRemote(uid, b.id, remote.get(b.id), b.createdAt));
+        kept.push(this._fromRemote(studentId, b.id, remote.get(b.id), b.createdAt));
         seen.add(b.id);
         continue;
       }
       // Kept when it never reached the server, or this flush just wrote it and the list has not caught up.
-      if (!b.remote || justPut.has(`${uid}|${b.id}`)) {
+      if (!b.remote || justPut.has(`${studentId}|${b.id}`)) {
         kept.push(b);
         seen.add(b.id);
       }
@@ -412,22 +428,22 @@ class BookmarkStore {
       if (p && (p.op === 'delete' || p.op === 'put')) continue;
       const url = normalizeUrl(d.url);
       if (!url) continue;
-      kept.push(this._fromRemote(uid, id, d, epoch(d.createdAt)));
+      kept.push(this._fromRemote(studentId, id, d, epoch(d.createdAt)));
     }
     s.bookmarks = kept;
   }
 
-  _fromRemote(uid, id, d, fallbackCreated) {
+  /** The collection we listed is the child. A studentId field on the document does not move the row. */
+  _fromRemote(studentId, id, d, fallbackCreated) {
     const url = normalizeUrl(d.url);
     const created = epoch(d.createdAt) || fallbackCreated || this.now();
     return {
       id,
-      uid,
+      studentId,
       url,
       title: cleanTitle(d.title),
       img: pickImage({ og: d.img }),
       createdAt: created,
-      studentId: String(d.studentId || '').slice(0, 64),
       remote: true,
     };
   }
@@ -438,6 +454,7 @@ module.exports = {
   normalizeUrl,
   bookmarkId,
   bookmarkPath,
+  bookmarkCollection,
   pickImage,
   cleanTitle,
   PAGE_IMAGE_JS,

@@ -173,8 +173,8 @@ The log has the same guarantees and limits as the desktop version:
 
 ## Status
 
-- **Tested:** 32 JVM unit tests (log, history hand-off, site context, and bookmark path/id/fields/add/remove). The app compiles and the release APK builds and signs in GitHub Actions; the pinned model loads in TFLite with the expected shapes.
+- **Tested:** 33 JVM unit tests (log, history hand-off, site context, and bookmark path/id/fields/add/remove, including a separate list per child). The app compiles and the release APK builds and signs in GitHub Actions; the pinned model loads in TFLite with the expected shapes.
 - **Not tested on a real device:** the kiosk link (needs the kiosk build with `Web22Provider`), explorerAuth auto-login and the Firestore write through the kiosk; the image filter on real pages.
 - **Server endpoints** `project/me/cloud/security` and `mobile/filterCheck` do not exist yet. Calls fail and stay queued (daily reports retry for 14 days; filterCheck uses WorkManager retry/backoff). The payload formats below are proposals.
 
-Not included yet: multiple tabs and an Ed22-hosted category list. Bookmarks are saved on the parent's profile (`profile/{uid}/bookmarks/{id}`) and shown in `window.ed22.browser.bookmarks`.
+Not included yet: multiple tabs and an Ed22-hosted category list. Each child's bookmarks are saved on that child's student record (`students/{studentId}/team/portfolio/bookmarks/{id}`) and shown in `window.ed22.browser.bookmarks`. Siblings do not share a list.

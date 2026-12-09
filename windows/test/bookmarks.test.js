@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const { BookmarkStore, normalizeUrl, bookmarkId, bookmarkPath, pickImage, PAGE_IMAGE_JS, MENU_MAX } = require('../src/main/bookmarks');
+const { BookmarkStore, normalizeUrl, bookmarkId, bookmarkPath, bookmarkCollection, pickImage, PAGE_IMAGE_JS, MENU_MAX } = require('../src/main/bookmarks');
 const { Ed22Client, fsEncode } = require('../src/main/ed22auth');
 const { buildSiteContext } = require('../src/main/sitecontext');
 
@@ -29,9 +29,14 @@ test('bookmark url, id and path: one document per normalized page', () => {
   assert.equal(bookmarkId(RAW), ID);
   assert.equal(bookmarkId(NORM), ID);
   assert.equal(ID, crypto.createHash('sha256').update(NORM).digest('hex'));
-  assert.equal(bookmarkPath('parent1', ID), `profile/parent1/bookmarks/${ID}`);
+  const path = `students/kid/team/portfolio/bookmarks/${ID}`;
+  assert.equal(bookmarkPath('kid', ID), path);
+  assert.equal(bookmarkCollection('kid'), 'students/kid/team/portfolio/bookmarks');
+  assert.equal(path.split('/').length, 6);
   assert.equal(bookmarkPath('a/b', ID), '');
-  assert.equal(bookmarkPath('parent1', 'nope'), '');
+  assert.equal(bookmarkPath('kid', 'nope'), '');
+  assert.equal(bookmarkPath('kid kid', ID), '');
+  assert.equal(path.startsWith('profile/'), false);
   assert.equal(bookmarkId('https://example.com/a?b=1'), bookmarkId('https://example.com/a?b=1#other'));
 });
 
@@ -56,7 +61,7 @@ function store(dir, hooks = {}) {
       if (!online) throw new Error('offline');
       return 'id-token';
     },
-    getUid: () => 'parent1',
+    getStudentId: () => 'kid',
     put: async (_t, docPath, doc) => {
       writes.push({ docPath, doc });
       if (deny) return { ok: false, status: 403, denied: true, reason: 'PERMISSION_DENIED' };
@@ -66,7 +71,20 @@ function store(dir, hooks = {}) {
       deletes.push(docPath);
       return { ok: true, status: 200 };
     },
-    list: async () => ({ ok: true, docs: remote.slice() }),
+    list: async (_t, sid) => {
+      if (sid === 'kid') return { ok: true, docs: remote.slice() };
+      const docs = writes
+        .filter((w) => w.docPath.startsWith(`students/${sid}/team/portfolio/bookmarks/`) && !deletes.includes(w.docPath))
+        .map((w) => ({
+          id: w.docPath.split('/').pop(),
+          url: w.doc.url,
+          title: w.doc.title,
+          img: w.doc.img,
+          createdAt: w.doc.createdAt,
+          studentId: sid,
+        }));
+      return { ok: true, docs };
+    },
   });
   return { s, writes, deletes, remote, setOnline: (v) => { online = v; }, setDeny: (v) => { deny = v; } };
 }
@@ -74,30 +92,32 @@ function store(dir, hooks = {}) {
 test('add and remove: fields, no duplicate, offline queue, then the same path', async () => {
   const dir = tmp();
   const { s, writes, deletes, setOnline } = store(dir, { online: false });
-  assert.equal(s.toggle({ uid: 'parent1', studentId: 'kid', url: RAW, title: 'A title', img: 'https://cdn.example/og.png' }), 'added');
-  assert.equal(s.toggle({ uid: 'parent1', studentId: 'kid2', url: NORM, title: 'again', img: 'https://cdn.example/other.png' }), 'removed');
+  assert.equal(s.toggle({ studentId: 'kid', url: RAW, title: 'A title', img: 'https://cdn.example/og.png' }), 'added');
+  assert.equal(s.toggle({ studentId: 'kid', url: NORM, title: 'again', img: 'https://cdn.example/other.png' }), 'removed');
   // removed before it was ever uploaded: nothing to delete
   let off = await s.flush();
   assert.equal(off.offline, true);
   assert.equal(writes.length, 0);
   assert.equal(deletes.length, 0);
 
-  assert.equal(s.add({ uid: 'parent1', studentId: 'kid', url: RAW, title: 'A title', img: 'https://cdn.example/og.png' }).id, ID);
-  assert.equal(s.add({ uid: 'parent1', studentId: 'kid', url: NORM, title: 'again', img: 'https://other.example/x.png' }), null);
-  assert.equal(s.publicList('parent1').length, 1);
-  assert.deepStrictEqual(s.publicList('parent1')[0], { url: NORM, title: 'A title', img: 'https://cdn.example/og.png' });
-  assert.ok(!JSON.stringify(s.publicList('parent1')).includes('kid'));
+  assert.equal(s.add({ studentId: 'kid', url: RAW, title: 'A title', img: 'https://cdn.example/og.png' }).id, ID);
+  assert.equal(s.add({ studentId: 'kid', url: NORM, title: 'again', img: 'https://other.example/x.png' }), null);
+  assert.equal(s.publicList('kid').length, 1);
+  assert.deepStrictEqual(s.publicList('kid')[0], { url: NORM, title: 'A title', img: 'https://cdn.example/og.png' });
+  assert.equal(s.publicList('kid2').length, 0);
+  assert.equal(s.publicList('').length, 0);
+  assert.ok(!JSON.stringify(s.publicList('kid')).includes('studentId'));
 
   off = await s.flush();
   assert.equal(off.offline, true);
   assert.equal(off.queued, 1);
   assert.equal(writes.length, 0);
-  assert.equal(s.publicList('parent1').length, 1);
+  assert.equal(s.publicList('kid').length, 1);
 
   setOnline(true);
   const on = await s.flush();
   assert.equal(on.uploaded, 1);
-  assert.equal(writes[0].docPath, `profile/parent1/bookmarks/${ID}`);
+  assert.equal(writes[0].docPath, `students/kid/team/portfolio/bookmarks/${ID}`);
   const doc = writes[0].doc;
   assert.deepStrictEqual(Object.keys(doc).sort(), ['createdAt', 'img', 'studentId', 'title', 'url']);
   assert.equal(doc.url, NORM);
@@ -113,22 +133,47 @@ test('add and remove: fields, no duplicate, offline queue, then the same path', 
   assert.ok(wire.createdAt.timestampValue);
   assert.equal(wire.createdAt.integerValue, undefined);
 
-  assert.equal(s.toggle({ uid: 'parent1', studentId: 'kid', url: 'https://example.com/a?b=1#zzz', title: '', img: '' }), 'removed');
-  assert.equal(s.publicList('parent1').length, 0);
+  assert.equal(s.toggle({ studentId: 'kid', url: 'https://example.com/a?b=1#zzz', title: '', img: '' }), 'removed');
+  assert.equal(s.publicList('kid').length, 0);
   const gone = await s.flush();
   assert.equal(gone.uploaded, 1);
-  assert.deepStrictEqual(deletes, [`profile/parent1/bookmarks/${ID}`]);
-  assert.equal(s.publicList('parent1').length, 0);
+  assert.deepStrictEqual(deletes, [`students/kid/team/portfolio/bookmarks/${ID}`]);
+  assert.equal(s.publicList('kid').length, 0);
 
   // a later add of the same page reuses the id
-  assert.equal(s.add({ uid: 'parent1', studentId: 'kid', url: NORM, title: 'Back', img: '' }).id, ID);
+  assert.equal(s.add({ studentId: 'kid', url: NORM, title: 'Back', img: '' }).id, ID);
+});
+
+test('siblings do not share a list or a queue', async () => {
+  const dir = tmp();
+  const { s, writes, deletes } = store(dir);
+  assert.equal(s.toggle({ studentId: 'kid', url: RAW, title: 'A', img: 'https://cdn.example/og.png' }), 'added');
+  assert.equal(s.toggle({ studentId: 'kid2', url: NORM, title: 'B', img: 'https://cdn.example/other.png' }), 'added');
+  assert.equal(s.publicList('kid').length, 1);
+  assert.equal(s.publicList('kid2').length, 1);
+  assert.equal(s.publicList('kid')[0].title, 'A');
+  assert.equal(s.publicList('kid2')[0].title, 'B');
+  const on = await s.flush();
+  assert.equal(on.uploaded, 2);
+  const paths = writes.map((w) => w.docPath).sort();
+  assert.deepStrictEqual(paths, [
+    `students/kid/team/portfolio/bookmarks/${ID}`,
+    `students/kid2/team/portfolio/bookmarks/${ID}`,
+  ].sort());
+  assert.equal(writes.find((w) => w.docPath.includes('/kid/')).doc.studentId, 'kid');
+  assert.equal(writes.find((w) => w.docPath.includes('/kid2/')).doc.studentId, 'kid2');
+  assert.equal(s.toggle({ studentId: 'kid', url: NORM, title: '', img: '' }), 'removed');
+  await s.flush();
+  assert.deepStrictEqual(deletes, [`students/kid/team/portfolio/bookmarks/${ID}`]);
+  assert.equal(s.publicList('kid2').length, 1);
+  assert.equal(s.publicList('kid').length, 0);
 });
 
 test('a rules denial is not retried; a data-url image is not stored; non-http is rejected', async () => {
   const dir = tmp();
   const { s, writes, setDeny } = store(dir);
-  assert.equal(s.toggle({ uid: 'parent1', studentId: 'kid', url: 'file:///tmp/a', title: 'x', img: '' }), 'rejected');
-  assert.equal(s.add({ uid: 'parent1', studentId: 'kid', url: NORM, title: 'A', img: 'data:image/png;base64,aaaa' }).img, '');
+  assert.equal(s.toggle({ studentId: 'kid', url: 'file:///tmp/a', title: 'x', img: '' }), 'rejected');
+  assert.equal(s.add({ studentId: 'kid', url: NORM, title: 'A', img: 'data:image/png;base64,aaaa' }).img, '');
   setDeny(true);
   const den = await s.flush();
   assert.equal(den.denied, 1);
@@ -137,11 +182,11 @@ test('a rules denial is not retried; a data-url image is not stored; non-http is
   assert.equal(again.uploaded, 0);
   assert.equal(again.denied, 0);
   assert.equal(writes.length, 1);
-  assert.equal(s.publicList('parent1')[0].img, '');
-  assert.equal(s.publicList('parent1')[0].url, NORM);
+  assert.equal(s.publicList('kid')[0].img, '');
+  assert.equal(s.publicList('kid')[0].url, NORM);
 });
 
-test('list merges the profile bookmarks and a reload keeps the local copy', async () => {
+test('list merges this child only and a reload keeps the local copy', async () => {
   const dir = tmp();
   const { s, remote } = store(dir);
   const other = 'https://www.khanacademy.org/math';
@@ -154,32 +199,33 @@ test('list merges the profile bookmarks and a reload keeps the local copy', asyn
     studentId: 'kid2',
   });
   await s.flush();
-  assert.deepStrictEqual(s.publicList('parent1'), [
+  assert.deepStrictEqual(s.publicList('kid'), [
     { url: other, title: 'Math', img: 'https://www.khanacademy.org/favicon.ico' },
   ]);
+  assert.equal(s.publicList('kid2').length, 0);
   const s2 = new BookmarkStore({
     file: path.join(dir, 'bookmarks.json'),
     getToken: async () => 'id-token',
-    getUid: () => 'parent1',
+    getStudentId: () => 'kid',
     put: async () => ({ ok: true }),
     del: async () => ({ ok: true }),
     list: async () => ({ ok: true, docs: [] }),
   });
-  assert.equal(s2.publicList('parent1').length, 1);
+  assert.equal(s2.publicList('kid').length, 1);
   // a later list that no longer has it drops the remote row
   remote.length = 0;
   await s2.flush();
-  assert.equal(s2.publicList('parent1').length, 0);
+  assert.equal(s2.publicList('kid').length, 0);
 });
 
 test('the menu list stays short', () => {
   const dir = tmp();
   let t = 1000;
   const { s } = store(dir, { now: () => ++t });
-  for (let i = 0; i < MENU_MAX + 5; i++) s.add({ uid: 'parent1', studentId: 'kid', url: `https://example.com/p/${i}`, title: `T${i}`, img: '' });
-  assert.equal(s.menuList('parent1').length, MENU_MAX);
-  assert.equal(s.publicList('parent1').length, MENU_MAX + 5);
-  assert.equal(s.menuList('parent1')[0].url, `https://example.com/p/${MENU_MAX + 4}`);
+  for (let i = 0; i < MENU_MAX + 5; i++) s.add({ studentId: 'kid', url: `https://example.com/p/${i}`, title: `T${i}`, img: '' });
+  assert.equal(s.menuList('kid').length, MENU_MAX);
+  assert.equal(s.publicList('kid').length, MENU_MAX + 5);
+  assert.equal(s.menuList('kid')[0].url, `https://example.com/p/${MENU_MAX + 4}`);
 });
 
 test('window.ed22 bookmarks are {url, title, img} only', () => {
@@ -205,19 +251,19 @@ test('window.ed22 bookmarks are {url, title, img} only', () => {
   assert.ok(!json.includes('data:image'));
 });
 
-test('firestore list and delete use profile/{uid}/bookmarks', async () => {
+test('firestore list and delete use the child bookmark collection', async () => {
   const calls = [];
   const fields = fsEncode({
     url: NORM, title: 'A', img: 'https://cdn.example/og.png', createdAt: new Date('2026-12-09T13:00:00.000Z'), studentId: 'kid',
   }).mapValue.fields;
-  const name = `projects/homeschool-express/databases/(default)/documents/profile/parent1/bookmarks/${ID}`;
+  const name = `projects/homeschool-express/databases/(default)/documents/students/kid/team/portfolio/bookmarks/${ID}`;
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, init });
     if (init.method === 'DELETE') return { ok: false, status: 404, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => ({ documents: [{ name, fields }] }) };
   };
   const c = new Ed22Client({ fetchImpl, apiKey: 'KEY' });
-  const listed = await c.listCollection('id-token', `profile/parent1/bookmarks`);
+  const listed = await c.listCollection('id-token', bookmarkCollection('kid'));
   assert.equal(listed.ok, true);
   assert.equal(listed.docs.length, 1);
   assert.equal(listed.docs[0].id, ID);
@@ -226,13 +272,13 @@ test('firestore list and delete use profile/{uid}/bookmarks', async () => {
   assert.equal(listed.docs[0].img, 'https://cdn.example/og.png');
   assert.equal(listed.docs[0].studentId, 'kid');
   assert.equal(listed.docs[0].createdAt, '2026-12-09T13:00:00.000Z');
-  assert.ok(calls[0].url.includes(`/profile/parent1/bookmarks?`));
+  assert.ok(calls[0].url.includes(`/students/kid/team/portfolio/bookmarks?`));
   assert.ok(calls[0].url.includes('pageSize=100'));
   assert.equal(calls[0].init.headers.Authorization, 'Bearer id-token');
   assert.ok(!calls[0].url.includes('id-token'));
-  const del = await c.deleteDoc('id-token', `profile/parent1/bookmarks/${ID}`);
+  const del = await c.deleteDoc('id-token', bookmarkPath('kid', ID));
   assert.equal(del.ok, true);
   assert.equal(del.status, 404);
   assert.equal(calls[1].init.method, 'DELETE');
-  assert.ok(calls[1].url.endsWith(`/profile/parent1/bookmarks/${ID}`));
+  assert.ok(calls[1].url.endsWith(`/students/kid/team/portfolio/bookmarks/${ID}`));
 });

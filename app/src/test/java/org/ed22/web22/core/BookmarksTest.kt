@@ -27,9 +27,14 @@ class BookmarksTest {
         assertEquals("", Bookmarks.normalizeUrl("https://example.com/a b"))
         assertEquals(id, Bookmarks.idFor(raw))
         assertEquals(id, Bookmarks.idFor(norm))
-        assertEquals("profile/parent1/bookmarks/$id", Bookmarks.path("parent1", id))
+        val path = "students/kid/team/portfolio/bookmarks/$id"
+        assertEquals(path, Bookmarks.path("kid", id))
+        assertEquals("students/kid/team/portfolio/bookmarks", Bookmarks.collection("kid"))
+        assertEquals(6, path.split("/").size)
         assertEquals("", Bookmarks.path("a/b", id))
-        assertEquals("", Bookmarks.path("parent1", "nope"))
+        assertEquals("", Bookmarks.path("kid", "nope"))
+        assertEquals("", Bookmarks.path("kid kid", id))
+        assertFalse(path.startsWith("profile/"))
         assertEquals(Bookmarks.idFor("https://example.com/a?b=1"), Bookmarks.idFor("https://example.com/a?b=1#other"))
     }
 
@@ -52,11 +57,12 @@ class BookmarksTest {
             "url" to norm, "title" to "A title", "img" to "https://cdn.example/og.png",
             "createdAt" to 1_764_000_000_000L, "studentId" to "kid",
         )
-        val body = Bookmarks.commitWrite("homeschool-express", "profile/parent1/bookmarks/$id", doc, delete = false)
+        val path = Bookmarks.path("kid", id)
+        val body = Bookmarks.commitWrite("homeschool-express", path, doc, delete = false)
         val root = Json.parseObject(body)
         val write = (root["writes"] as List<*>)[0].asMap()
         val update = write["update"].asMap()
-        assertEquals("projects/homeschool-express/databases/(default)/documents/profile/parent1/bookmarks/$id", update["name"])
+        assertEquals("projects/homeschool-express/databases/(default)/documents/$path", update["name"])
         val fields = update["fields"].asMap()
         assertEquals(norm, fields["url"].asMap()["stringValue"])
         assertEquals("A title", fields["title"].asMap()["stringValue"])
@@ -66,8 +72,9 @@ class BookmarksTest {
         assertTrue(ts.contains("T"))
         assertFalse(body.contains("integerValue"))
         assertFalse(body.contains("base64"))
-        val del = Bookmarks.commitWrite("homeschool-express", "profile/parent1/bookmarks/$id", null, delete = true)
-        assertTrue(del.contains("\"delete\":\"projects/homeschool-express/databases/(default)/documents/profile/parent1/bookmarks/$id\""))
+        val delPath = Bookmarks.path("kid", id)
+        val del = Bookmarks.commitWrite("homeschool-express", delPath, null, delete = true)
+        assertTrue(del.contains("\"delete\":\"projects/homeschool-express/databases/(default)/documents/$delPath\""))
         assertEquals("id-token" to 3_600_000L, Bookmarks.idTokenOf(mapOf("idToken" to "id-token", "expiresIn" to "3600")))
         assertNull(Bookmarks.idTokenOf(mapOf("error" to "x")))
         assertTrue(Bookmarks.ack(200, "", false).ok)
@@ -77,7 +84,7 @@ class BookmarksTest {
     }
 
     @Test fun listPageDecodesFields() {
-        val json = """{"documents":[{"name":"projects/homeschool-express/databases/(default)/documents/profile/parent1/bookmarks/$id","fields":{"url":{"stringValue":"$norm"},"title":{"stringValue":"A"},"img":{"stringValue":"https://cdn.example/og.png"},"createdAt":{"timestampValue":"2026-12-09T13:00:00Z"},"studentId":{"stringValue":"kid"}}}],"nextPageToken":"p2"}"""
+        val json = """{"documents":[{"name":"projects/homeschool-express/databases/(default)/documents/students/kid/team/portfolio/bookmarks/$id","fields":{"url":{"stringValue":"$norm"},"title":{"stringValue":"A"},"img":{"stringValue":"https://cdn.example/og.png"},"createdAt":{"timestampValue":"2026-12-09T13:00:00Z"},"studentId":{"stringValue":"kid"}}}],"nextPageToken":"p2"}"""
         val page = Bookmarks.parseListPage(json)
         assertEquals("p2", page.nextPageToken)
         assertEquals(id, page.docs[0]["id"])
@@ -91,6 +98,7 @@ class BookmarksTest {
     private class Fake {
         val writes = mutableListOf<Pair<String, Map<String, Any?>>>()
         val deletes = mutableListOf<String>()
+        val listed = mutableListOf<String>()
         var online = true
         var deny = false
         val remote = mutableListOf<Map<String, Any?>>()
@@ -100,8 +108,14 @@ class BookmarksTest {
             token = { if (online) "id-token" else null },
             put = { _, path, doc -> writes += path to doc; if (deny) Bookmarks.Ack(false, true, "PERMISSION_DENIED") else Bookmarks.Ack(true) },
             delete = { _, path -> deletes += path; Bookmarks.Ack(true) },
-            list = { _, _ -> BookmarkStore.RemoteList(ok = true, docs = remote.toList()) },
-            uid = { "parent1" },
+            list = { _, sid ->
+                listed += sid
+                val docs = if (sid == "kid") remote.toList() else writes
+                    .filter { (path, _) -> path.startsWith("students/$sid/team/portfolio/bookmarks/") && path !in deletes }
+                    .map { (path, doc) -> doc + mapOf("id" to path.substringAfterLast('/')) }
+                BookmarkStore.RemoteList(ok = true, docs = docs)
+            },
+            currentStudent = { "kid" },
         )
     }
 
@@ -110,18 +124,20 @@ class BookmarksTest {
         val fake = Fake()
         fake.online = false
         val s = fake.store(dir)
-        assertEquals("added", s.toggle("parent1", "kid", raw, "A title", "https://cdn.example/og.png"))
-        assertEquals("removed", s.toggle("parent1", "kid2", norm, "again", "https://cdn.example/other.png"))
+        assertEquals("added", s.toggle("kid", raw, "A title", "https://cdn.example/og.png"))
+        assertEquals("removed", s.toggle("kid", norm, "again", "https://cdn.example/other.png"))
         var off = s.flush()
         assertTrue(off.offline)
         assertEquals(0, fake.writes.size)
         assertEquals(0, fake.deletes.size)
 
-        assertTrue(s.add("parent1", "kid", raw, "A title", "https://cdn.example/og.png"))
-        assertFalse(s.add("parent1", "kid", norm, "again", "https://other.example/x.png"))
-        assertEquals(1, s.publicList("parent1").size)
-        assertEquals(mapOf("url" to norm, "title" to "A title", "img" to "https://cdn.example/og.png"), s.publicList("parent1")[0])
-        assertFalse(Json.encode(s.publicList("parent1")).contains("kid"))
+        assertTrue(s.add("kid", raw, "A title", "https://cdn.example/og.png"))
+        assertFalse(s.add("kid", norm, "again", "https://other.example/x.png"))
+        assertEquals(1, s.publicList("kid").size)
+        assertEquals(mapOf("url" to norm, "title" to "A title", "img" to "https://cdn.example/og.png"), s.publicList("kid")[0])
+        assertTrue(s.publicList("kid2").isEmpty())
+        assertTrue(s.publicList("").isEmpty())
+        assertFalse(Json.encode(s.publicList("kid")).contains("studentId"))
 
         off = s.flush()
         assertTrue(off.offline)
@@ -131,7 +147,7 @@ class BookmarksTest {
         fake.online = true
         val on = s.flush()
         assertEquals(1, on.uploaded)
-        assertEquals("profile/parent1/bookmarks/$id", fake.writes[0].first)
+        assertEquals(Bookmarks.path("kid", id), fake.writes[0].first)
         val doc = fake.writes[0].second
         assertEquals(setOf("url", "title", "img", "createdAt", "studentId"), doc.keys)
         assertEquals(norm, doc["url"])
@@ -140,22 +156,44 @@ class BookmarksTest {
         assertEquals("kid", doc["studentId"])
         assertTrue(doc["createdAt"] is Long)
 
-        assertEquals("removed", s.toggle("parent1", "kid", "https://example.com/a?b=1#zzz", "", ""))
-        assertEquals(0, s.publicList("parent1").size)
+        assertEquals("removed", s.toggle("kid", "https://example.com/a?b=1#zzz", "", ""))
+        assertEquals(0, s.publicList("kid").size)
         s.flush()
-        assertEquals(listOf("profile/parent1/bookmarks/$id"), fake.deletes)
-        assertEquals(0, s.publicList("parent1").size)
-        assertTrue(s.add("parent1", "kid", norm, "Back", ""))
+        assertEquals(listOf(Bookmarks.path("kid", id)), fake.deletes)
+        assertEquals(0, s.publicList("kid").size)
+        assertTrue(s.add("kid", norm, "Back", ""))
         assertEquals(id, Bookmarks.idFor(norm))
+    }
+
+    @Test fun siblingsDoNotShareAListOrAQueue() {
+        val dir = Files.createTempDirectory("bm-sib").toFile()
+        val fake = Fake()
+        val s = fake.store(dir)
+        assertEquals("added", s.toggle("kid", raw, "A", "https://cdn.example/og.png"))
+        assertEquals("added", s.toggle("kid2", norm, "B", "https://cdn.example/other.png"))
+        assertEquals(1, s.publicList("kid").size)
+        assertEquals(1, s.publicList("kid2").size)
+        assertEquals("A", s.publicList("kid")[0]["title"])
+        assertEquals("B", s.publicList("kid2")[0]["title"])
+        val on = s.flush()
+        assertEquals(2, on.uploaded)
+        assertEquals(setOf(Bookmarks.path("kid", id), Bookmarks.path("kid2", id)), fake.writes.map { it.first }.toSet())
+        assertEquals("kid", fake.writes.first { it.first == Bookmarks.path("kid", id) }.second["studentId"])
+        assertEquals("kid2", fake.writes.first { it.first == Bookmarks.path("kid2", id) }.second["studentId"])
+        assertEquals("removed", s.toggle("kid", norm, "", ""))
+        s.flush()
+        assertEquals(listOf(Bookmarks.path("kid", id)), fake.deletes)
+        assertEquals(1, s.publicList("kid2").size)
+        assertTrue(s.publicList("kid").isEmpty())
     }
 
     @Test fun denialIsNotRetriedAndDataImageDropped() {
         val dir = Files.createTempDirectory("bm2").toFile()
         val fake = Fake()
         val s = fake.store(dir)
-        assertEquals("rejected", s.toggle("parent1", "kid", "file:///tmp/a", "x", ""))
-        assertTrue(s.add("parent1", "kid", norm, "A", "data:image/png;base64,aaaa"))
-        assertEquals("", s.publicList("parent1")[0]["img"])
+        assertEquals("rejected", s.toggle("kid", "file:///tmp/a", "x", ""))
+        assertTrue(s.add("kid", norm, "A", "data:image/png;base64,aaaa"))
+        assertEquals("", s.publicList("kid")[0]["img"])
         fake.deny = true
         val den = s.flush()
         assertEquals(1, den.denied)
@@ -177,13 +215,14 @@ class BookmarksTest {
         )
         val s = fake.store(dir)
         s.flush()
-        assertEquals(listOf(mapOf("url" to other, "title" to "Math", "img" to "https://www.khanacademy.org/favicon.ico")), s.publicList("parent1"))
-        assertFalse(Json.encode(s.publicList("parent1")).contains("kid2"))
+        assertEquals(listOf(mapOf("url" to other, "title" to "Math", "img" to "https://www.khanacademy.org/favicon.ico")), s.publicList("kid"))
+        assertTrue(s.publicList("kid2").isEmpty())
+        assertFalse(Json.encode(s.publicList("kid")).contains("kid2"))
         val s2 = fake.store(dir)
-        assertEquals(1, s2.publicList("parent1").size)
+        assertEquals(1, s2.publicList("kid").size)
         fake.remote.clear()
         s2.flush()
-        assertEquals(0, s2.publicList("parent1").size)
+        assertEquals(0, s2.publicList("kid").size)
     }
 
     @Test fun menuListStaysShort() {
@@ -191,10 +230,10 @@ class BookmarksTest {
         val fake = Fake()
         var t = 1000L
         val s = fake.store(dir) { t++ }
-        for (i in 0 until Bookmarks.MENU_MAX + 5) s.add("parent1", "kid", "https://example.com/p/$i", "T$i", "")
-        assertEquals(Bookmarks.MENU_MAX, s.menuItems("parent1").size)
-        assertEquals(Bookmarks.MENU_MAX + 5, s.publicList("parent1").size)
-        assertEquals("https://example.com/p/${Bookmarks.MENU_MAX + 4}", s.menuItems("parent1")[0]["url"])
+        for (i in 0 until Bookmarks.MENU_MAX + 5) s.add("kid", "https://example.com/p/$i", "T$i", "")
+        assertEquals(Bookmarks.MENU_MAX, s.menuItems("kid").size)
+        assertEquals(Bookmarks.MENU_MAX + 5, s.publicList("kid").size)
+        assertEquals("https://example.com/p/${Bookmarks.MENU_MAX + 4}", s.menuItems("kid")[0]["url"])
     }
 
     @Test fun siteContextBookmarksAreUrlTitleImgOnly() {

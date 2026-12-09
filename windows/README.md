@@ -11,7 +11,7 @@
 
 ## What's new in 1.3.0
 - ed22.org pages get `window.ed22` (the parent's uid and name, the chosen child, the 22 Web screen-time rules and state, the
-  version, the child's last 20 pages without query strings, and the parent's bookmarks as `{url, title, img}`), set before the page's scripts run, plus an `ed22:ready` event.
+  version, the child's last 20 pages without query strings, and that child's bookmarks as `{url, title, img}`), set before the page's scripts run, plus an `ed22:ready` event.
   No tokens, PIN or email. The top-right menu bookmarks the current page (or removes it) and opens a saved one. Spec: [docs/window-ed22.md](../docs/window-ed22.md). Smoke test:
   `xvfb-run -a npx electron --no-sandbox test/electron/site-preload.smoke.js`.
 
