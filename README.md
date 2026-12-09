@@ -25,7 +25,7 @@ It also adds:
 - **`headless=true`** is added once to ed22.org page URLs (Little Explorer convention; managed config `ed22_headless`, default on).
 - **Image-filter reports go through the kiosk too.** The filter-check/1 body is handed to the kiosk (`filterCheck {body}`), which POSTs it to `https://us.ed22.org/project/mobile/cloud/filterCheck` with its own Firebase ID token (`Authorization: Bearer`) and `X-Ed22-Device` (raw device id), setting `device.deviceId` to its device doc id. `device.studentId` is stamped by 22 Web when the image is seen (the kiosk only fills it if missing). `device.installId` is a random id made with each new log chain, so `(installId, logSeq)` stays unique if the log restarts. Kiosk result `ok` (2xx: stored, duplicate, full, or no active student) = done; `denied` (other 4xx) = dropped; anything else (401 after a token refresh, 429, 5xx, offline, no kiosk) = retried with WorkManager backoff. A managed `device_token` without a kiosk still posts directly, signed, with the same status handling.
 - **No Parent button.** Parents see history and stats in Ed22 (/me Activity).
-- **Toolbar:** Home, the address bar, and a top-right three-dot menu with Back and Forward (disabled when there is no page that way).
+- **Toolbar:** Home, the address bar, and a top-right three-dot menu with Back, Forward, Bookmark this site (the same item removes it), and a Bookmarks list.
 - **Address bar:** when focused it takes the whole toolbar and the other buttons hide, and only Reload shows; they come back on blur (Go, Back, Reload, or tapping the page).
 - **Icon:** `branding/22web-logo.png` → `python3 tools/make_icons.py` (all mipmap densities, adaptive + round icon, in-app logo; `--ico out.ico` also makes the Windows icon).
 
@@ -173,8 +173,8 @@ The log has the same guarantees and limits as the desktop version:
 
 ## Status
 
-- **Tested:** 18 JVM unit tests (the original 14 + /me blocking/headless, history build/dedupe/denied, the kiosk hand-off queue and ack mapping). The app compiles and the release APK builds and signs in GitHub Actions; the pinned model loads in TFLite with the expected shapes.
+- **Tested:** 32 JVM unit tests (log, history hand-off, site context, and bookmark path/id/fields/add/remove). The app compiles and the release APK builds and signs in GitHub Actions; the pinned model loads in TFLite with the expected shapes.
 - **Not tested on a real device:** the kiosk link (needs the kiosk build with `Web22Provider`), explorerAuth auto-login and the Firestore write through the kiosk; the image filter on real pages.
 - **Server endpoints** `project/me/cloud/security` and `mobile/filterCheck` do not exist yet. Calls fail and stay queued (daily reports retry for 14 days; filterCheck uses WorkManager retry/backoff). The payload formats below are proposals.
 
-Not included yet: multiple tabs, bookmarks, and an Ed22-hosted category list.
+Not included yet: multiple tabs and an Ed22-hosted category list. Bookmarks are saved on the parent's profile (`profile/{uid}/bookmarks/{id}`) and shown in `window.ed22.browser.bookmarks`.

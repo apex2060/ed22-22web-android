@@ -6,11 +6,15 @@
  *
  *   {v: 1, profile: {uid, displayName}, child: {id, name},
  *    tool: {id, off, allowed, why, leftMs, next, usedTodayMs, rules, deviceTime} | null,
- *    browser: {version, platform: 'windows', history: [{url, title, at}] (newest first, max 20, no query/hash), bookmarks: []}}
+ *    browser: {version, platform: 'windows', history: [{url, title, at}] (newest first, max 20, no query/hash),
+ *             bookmarks: [{url, title, img}] (this parent's saved pages, newest first, max 100)}}
  *
  * Never: tokens, the parent PIN, the parent's email, the refresh token, install/device ids.
  */
+const { normalizeUrl, pickImage } = require('./bookmarks');
+
 const HISTORY_MAX = 20;
+const BOOKMARKS_MAX = 100;
 const TOOL_ID = 'app:org.ed22.web22';
 
 const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -28,6 +32,20 @@ function stripUrl(url) {
   } catch {
     return '';
   }
+}
+
+/** Saved bookmarks -> [{url, title, img}] only. http(s), duplicates dropped, no studentId or createdAt. */
+function bookmarksOf(list, max = BOOKMARKS_MAX) {
+  const out = [];
+  const seen = new Set();
+  for (const b of Array.isArray(list) ? list : []) {
+    const url = normalizeUrl(b && b.url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ url, title: str(b.title, 300), img: pickImage({ og: b.img }) });
+    if (out.length >= max) break;
+  }
+  return out;
 }
 
 /** HistoryStore.query rows (newest first) -> [{url, title, at}], blocked pages left out, max HISTORY_MAX. */
@@ -93,7 +111,7 @@ function buildSiteContext({ session, version, historyRows, settings, state, used
       version: str(version, 40),
       platform: 'windows',
       history: historyOf(historyRows),
-      bookmarks: Array.isArray(bookmarks) ? bookmarks : [],
+      bookmarks: bookmarksOf(bookmarks),
     },
   });
 }

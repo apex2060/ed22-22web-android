@@ -83,6 +83,9 @@ class HistorySyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, pa
     override fun doWork(): Result {
         val app = applicationContext as Ed22App
         app.refreshChild()
+        val marks = try { app.bookmarks.flush() } catch (e: Exception) { null }
+        if (marks != null && marks.uploaded + marks.failed + marks.denied > 0)
+            app.log.append("bookmark_sync", mapOf("uploaded" to marks.uploaded, "failed" to marks.failed, "denied" to marks.denied, "queued" to marks.queued))
         if (!KioskLink.last.signedIn) return Result.success() // stays queued in the log until the kiosk is there and signed in
         val r = app.historySync.flush()
         if (r.uploaded + r.failed + r.denied > 0)

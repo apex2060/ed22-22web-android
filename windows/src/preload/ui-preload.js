@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('ed22', {
   reload: () => ipcRenderer.send('nav:reload'),
   stop: () => ipcRenderer.send('nav:stop'),
   home: () => ipcRenderer.send('nav:home'),
+  openMenu: () => ipcRenderer.send('nav:menu'),
   setPanel: (open) => ipcRenderer.send('ui:panel', open),
   coverBack: () => ipcRenderer.send('cover:back'),
   onState: (cb) => ipcRenderer.on('tabs:state', (_e, s) => cb(s)),
