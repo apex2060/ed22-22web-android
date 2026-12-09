@@ -52,6 +52,7 @@ function render() {
   $('reload').title = active && active.loading ? 'Stop' : 'Reload';
   if (!editingAddress) $('address').value = active ? active.url : '';
   $('cover').hidden = !state.covered;
+  renderTimeUp(state.timeUp);
   const tl = $('timeleft');
   tl.hidden = !state.time;
   if (state.time) {
@@ -59,6 +60,21 @@ function render() {
     tl.classList.toggle('warn', !!state.time.warn);
   }
 }
+// Time's Up (any limit): the whole window; text by reason, the next opening time when there is one.
+const TIMEUP_TEXT = {
+  limit: "You've used all your screen time for today.",
+  window: "22 Web is closed right now. It's outside your allowed hours.",
+  app_off: '22 Web is turned off for you right now.',
+  app_rules: "22 Web isn't allowed right now. Its time for today is used up.",
+};
+function renderTimeUp(tu) {
+  document.body.classList.toggle('timesup', !!tu);
+  $('timesup').hidden = !tu;
+  if (!tu) return;
+  $('tu-msg').textContent = TIMEUP_TEXT[tu.why] || 'There is no time left right now.';
+  $('tu-next').textContent = tu.next ? `Opens again: ${whenText(tu.next)}` : '';
+}
+$('tu-parent').onclick = () => openParent();
 $('coverback').onclick = () => api.coverBack();
 
 api.onState((s) => {

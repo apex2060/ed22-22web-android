@@ -109,6 +109,22 @@ function timeState({ settings, sid, now, usage, elsewhereMinutes = 0, extraUntil
   return { allowed: true, why: d.why, left: d.left, next: null, warn: !!d.warn };
 }
 
+/** True when the child has no time right now (screen time, hours, or the 22 Web App rules): the app goes dark. */
+function isTimeUp(ready, state) {
+  return !!(ready && state && state.allowed === false);
+}
+
+/**
+ * "Give N more minutes": returns a new extra map with sid's end time moved to N minutes from now, or from the end of extra
+ * time still running. The time still counts as used. ONE value per child covers every limit (daily limit, hours and the 22 Web
+ * rules), because timeState skips all of them while extra time runs.
+ */
+function grantExtra(extra, sid, now, ms = EXTRA_MS) {
+  const out = { ...(extra || {}) };
+  out[sid] = Math.max(now, Number(out[sid]) || 0) + ms;
+  return out;
+}
+
 /** Today's minutes for sid on the parent's tablets: status.deviceTime[YYYY-MM-DD][sid] = seconds. */
 function tabletMinutes(devices, sid, now) {
   const date = DT.dayKey(now);
@@ -120,4 +136,4 @@ function tabletMinutes(devices, sid, now) {
   return sec / 60;
 }
 
-module.exports = { countableMs, settingsOf, Usage, timeState, tabletMinutes, PKG, APP_KEY, EXTRA_MS };
+module.exports = { countableMs, settingsOf, Usage, timeState, tabletMinutes, isTimeUp, grantExtra, PKG, APP_KEY, EXTRA_MS };

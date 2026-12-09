@@ -112,8 +112,9 @@ function blockReason(url, config, opts = {}) {
     const paths = config._lock();
     if (paths && !lockAllows(url, paths)) return 'locked_to_ed22';
   }
-  // Out of screen time: everything but ed22.org (Home /browser included) waits, like the tablet.
-  if (!isEd22Host(host) && typeof config._timeBlock === 'function') {
+  // Out of screen time (1.4.4): everything waits, ed22.org pages included (the app shows a full-window Time's Up screen).
+  // The lock and /me rules above run first and are unchanged.
+  if (typeof config._timeBlock === 'function') {
     const t = config._timeBlock();
     if (t) return t;
   }
