@@ -117,10 +117,11 @@ test('lock: only limits ed22.org; other sites ignore it and follow the normal ru
   assert.equal(blockReason('https://us.ed22.org/browser', strict), null);
   assert.equal(blockReason('https://us.ed22.org/project/x', strict), 'locked_to_ed22');
   assert.equal(blockReason('https://bad.example/', locked({ blockedHosts: ['bad.example'] })), 'blocked_host');
-  // screen time still applies to external sites, not ed22
+  // screen time applies to every page (1.4.4)
   const out = locked({ _timeBlock: () => 'out_of_time' });
   assert.equal(blockReason('https://www.google.com/', out), 'out_of_time');
-  assert.equal(blockReason('https://us.ed22.org/browser', out), null);
+  assert.equal(blockReason('https://us.ed22.org/browser', out), 'out_of_time'); // 1.4.4: ed22 waits too
+  assert.equal(blockReason('https://us.ed22.org/project/x', out), 'locked_to_ed22'); // the lock still comes first
   // same result as with no lock for external sites
   const plain = { alwaysAllowHosts: ['ed22.org'], allowlistOnly: true, allowedHosts: ['google.com'] };
   for (const u of ['https://www.google.com/', 'https://www.bing.com/']) assert.equal(blockReason(u, { ...plain, _lock: () => PATHS }), blockReason(u, plain), u);

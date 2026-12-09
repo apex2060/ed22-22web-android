@@ -119,3 +119,16 @@ table.stats td.n, table.stats th.n { text-align: right; }
 .access { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
 .access label { display: flex; justify-content: space-between; align-items: center; max-width: 280px; }
 .access select { height: 30px; border: 1px solid var(--line); border-radius: 8px; padding: 0 8px; font: inherit; background: var(--surface); color: var(--ink); }
+
+/* Time's Up: full window, dark, above the toolbar and the page; the Parent area (PIN) stays above it */
+#timesup { position: fixed; inset: 0; background: #0d1117; color: #e6edf3; display: grid; place-items: center; z-index: 18; }
+#timesup[hidden] { display: none; }
+.tucard { text-align: center; max-width: 520px; padding: 24px; }
+.tumoon { font-size: 64px; line-height: 1; margin-bottom: 8px; color: #8aa4ff; }
+.tucard h1 { font-size: 40px; margin: 0 0 12px; color: #fff; letter-spacing: 0.01em; }
+.tumsg { font-size: 18px; margin: 0 0 8px; color: #c9d1d9; }
+.tunext { font-size: 16px; margin: 0 0 24px; color: #8b949e; min-height: 1.4em; }
+.tubtn { height: 44px; padding: 0 28px; border: 1px solid #30363d; border-radius: 10px; background: #21262d; color: #e6edf3; font: inherit; font-weight: 600; cursor: pointer; }
+.tubtn:hover { background: #30363d; }
+.tufine { margin: 14px 0 0; font-size: 13px; color: #6e7681; }
+body.timesup #parent { inset: 0; z-index: 30; }

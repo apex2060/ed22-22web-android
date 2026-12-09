@@ -22,7 +22,7 @@ const { SessionStore } = require('./session');
 const { HistoryStore } = require('./history');
 const { HistorySync } = require('./historySync');
 const pinlib = require('./parentpin');
-const { settingsOf, Usage, timeState, tabletMinutes, countableMs, EXTRA_MS } = require('./screentime');
+const { settingsOf, Usage, timeState, tabletMinutes, countableMs, isTimeUp, grantExtra } = require('./screentime');
 const { accessOf, ACCESS_TYPES } = require('./policy');
 const F = require('./imagefilter');
 const { ImageGuard, Classifier } = require('./imageguard');
@@ -95,12 +95,15 @@ function logVisit(tab, url) {
 function layout() {
   if (!win) return;
   const [width, height] = win.getContentSize();
-  uiView.setBounds({ x: 0, y: 0, width, height: panelOpen || !ready() || activeCovered() ? height : UI_HEIGHT });
+  uiView.setBounds({ x: 0, y: 0, width, height: panelOpen || !ready() || activeCovered() || timeUp() ? height : UI_HEIGHT });
   for (const [id, t] of tabs) {
-    t.view.setVisible(ready() && id === activeTabId);
+    t.view.setVisible(ready() && !timeUp() && id === activeTabId);
     t.view.setBounds({ x: 0, y: UI_HEIGHT, width, height: Math.max(0, height - UI_HEIGHT) });
   }
 }
+
+/** Out of time (any limit): the whole window is the Time's Up screen; every tab is hidden and silenced. */
+const timeUp = () => isTimeUp(ready(), timeNow);
 
 const activeCovered = () => {
   const t = tabs.get(activeTabId);
@@ -110,7 +113,7 @@ const activeCovered = () => {
 /** The toolbar view goes in front of the page while the Parent area or a cover is shown. */
 function raiseUi() {
   if (!win || !uiView) return;
-  const front = panelOpen || activeCovered();
+  const front = panelOpen || activeCovered() || timeUp();
   win.contentView.removeChildView(uiView);
   win.contentView.addChildView(uiView, front ? undefined : 0);
   layout();
@@ -127,6 +130,7 @@ function tabState() {
   const time = ready() && timeNow && timeNow.allowed && timeNow.left !== Infinity ? { left: Math.max(0, Math.floor(timeNow.left)), warn: !!timeNow.warn } : null;
   return {
     covered: activeCovered(),
+    timeUp: timeUp() ? { why: timeNow.why, next: timeNow.next || null } : null,
     time,
     activeTabId,
     tabs: [...tabs.values()].map((t) => {
@@ -217,6 +221,7 @@ function createTab(url = HOME_URL, { activate = true } = {}) {
   wc.on('before-input-event', (event, input) => handleShortcut(event, input));
   attachSiteAuth(wc);
 
+  if (timeUp()) wc.setAudioMuted(true);
   wc.loadURL(normalizeInput(url));
   if (activate || activeTabId === null) switchTab(id);
   else layout();
@@ -435,15 +440,15 @@ function fromUi(handler) {
   };
 }
 
-ipcMain.on('tab:new', fromUi((url) => createTab(url || HOME_URL)));
+ipcMain.on('tab:new', fromUi((url) => { if (!timeUp()) createTab(url || HOME_URL); }));
 ipcMain.on('tab:close', fromUi((id) => closeTab(Number(id))));
 ipcMain.on('tab:switch', fromUi((id) => switchTab(Number(id))));
-ipcMain.on('nav:go', fromUi((input) => activeWc()?.loadURL(normalizeInput(input))));
+ipcMain.on('nav:go', fromUi((input) => { if (!timeUp()) activeWc()?.loadURL(normalizeInput(input)); }));
 ipcMain.on('nav:back', fromUi(() => activeWc()?.navigationHistory.goBack()));
 ipcMain.on('nav:forward', fromUi(() => activeWc()?.navigationHistory.goForward()));
 ipcMain.on('nav:reload', fromUi(() => activeWc()?.reload()));
 ipcMain.on('nav:stop', fromUi(() => activeWc()?.stop()));
-ipcMain.on('nav:home', fromUi(() => activeWc()?.loadURL(HOME_URL))); // Home is always https://us.ed22.org/browser
+ipcMain.on('nav:home', fromUi(() => { if (!timeUp()) activeWc()?.loadURL(HOME_URL); })); // Home is always https://us.ed22.org/browser
 ipcMain.on('nav:menu', fromUi(() => showNavMenu()));
 ipcMain.on('ui:panel', fromUi((open) => ready() && setPanel(open)));
 // The picture-filter cover's Back button: leave the page.
@@ -853,6 +858,17 @@ function computeTime(now) {
   return timeState({ settings: t ? t.settings : null, sid, now, usage, elsewhereMinutes: t && t.date === dayKeyOf(now) ? t.tablets : 0, extraUntil: extra });
 }
 
+/** Tabs that were stopped by a time block go back to the page they were on (new time, new day, hours started). */
+function restoreTimeBlockedTabs() {
+  for (const t of tabs.values()) {
+    const wc = t.view.webContents;
+    const url = wc.getURL();
+    if (!url.startsWith('ed22://pages/blocked.html')) continue;
+    const q = new URL(url).searchParams;
+    if (/^time_/.test(q.get('r') || '') && /^https?:/i.test(q.get('u') || '')) wc.loadURL(q.get('u'));
+  }
+}
+
 /** Recompute; when the child runs out (or gets time back), every non-ed22 tab is reloaded so the block (or the page) shows. */
 function updateTime(now) {
   const prev = timeNow;
@@ -864,13 +880,15 @@ function updateTime(now) {
     for (const t of tabs.values()) {
       const wc = t.view.webContents;
       const url = wc.getURL();
+      // Out of time: every page (ed22.org too) is replaced by the blocked page, which also stops any video, and is muted.
       if (!is && /^https?:/i.test(url) && blockReason(url, config)) wc.reload();
-      if (is && url.startsWith('ed22://pages/blocked.html')) {
-        const q = new URL(url).searchParams;
-        if (/^time_/.test(q.get('r') || '') && /^https?:/i.test(q.get('u') || '')) wc.loadURL(q.get('u'));
-      }
+      wc.setAudioMuted(!is);
     }
+    raiseUi();
+    const target = timeUp() || panelOpen ? uiView.webContents : activeWc();
+    if (target && !target.isDestroyed()) target.focus();
   }
+  if (is) restoreTimeBlockedTabs();
   const key = (x) => (x ? `${x.allowed}|${x.warn}|${x.left === Infinity ? '' : Math.floor(x.left)}` : '');
   if (key(prev) !== key(timeNow)) pushState();
 }
@@ -1019,16 +1037,17 @@ ipcMain.handle('parent:openRelease', fromUi((url) => {
   return { ok: true };
 }));
 
-// "30 more minutes" (from now, or from the end of extra time still running), like the tablet's PIN grant.
+// "30 more minutes" (from now, or from the end of extra time still running), like the tablet's PIN grant. One end time
+// per child covers every limit (daily limit, hours, 22 Web rules), the screen goes back to normal right away.
 ipcMain.handle('parent:moreTime', fromUi(() => {
   if (!ready() || !unlocked('full')) return { error: 'locked' };
   const sid = session.studentId, now = Date.now();
-  session.extra = { ...(session.extra || {}) };
-  session.extra[sid] = Math.max(now, Number(session.extra[sid]) || 0) + EXTRA_MS;
+  session.extra = grantExtra(session.extra, sid, now);
   persist();
-  log.append('time_extra', { studentId: sid, until: session.extra[sid] });
+  log.append('time_extra', { studentId: sid, until: session.extra[sid], version: app.getVersion() });
   updateTime(now);
-  return { ok: true, until: session.extra[sid] };
+  restoreTimeBlockedTabs(); // even when nothing flipped (a page that was stopped earlier)
+  return { ok: true, until: session.extra[sid], allowed: !timeNow || timeNow.allowed, why: timeNow ? timeNow.why : 'open' };
 }));
 
 /** On launch: restore the saved sign-in (refresh token) and child, or show the code screen. */

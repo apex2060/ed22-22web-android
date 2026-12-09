@@ -1,7 +1,7 @@
 {
   "name": "ed22-22web",
   "productName": "22Web",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "22Web \u2014 Ed22's moderated, Chromium-based school browser",
   "main": "src/main/main.js",
   "license": "UNLICENSED",

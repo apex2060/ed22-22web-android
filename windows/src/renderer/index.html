@@ -26,6 +26,18 @@
     </div>
   </div>
 
+  <!-- Time's Up: when there is no time left the whole window is this screen (tabs and address bar unusable); only the Parent area opens -->
+  <div id="timesup" hidden>
+    <div class="tucard" role="alertdialog" aria-labelledby="tu-title">
+      <div class="tumoon" aria-hidden="true">&#9790;</div>
+      <h1 id="tu-title">Time's Up</h1>
+      <p id="tu-msg" class="tumsg"></p>
+      <p id="tu-next" class="tunext"></p>
+      <button id="tu-parent" class="tubtn">Parent area</button>
+      <p class="tufine">A parent can enter the PIN to give more time.</p>
+    </div>
+  </div>
+
   <!-- Picture filter cover: explicit content that couldn't be blurred on its own -->
   <div id="cover" hidden>
     <div class="covercard">

@@ -97,12 +97,15 @@ test('tablet minutes come from status.deviceTime[today][sid] (seconds)', () => {
   assert.equal(tabletMinutes(devs, 'kid1', now), 10);
 });
 
-test('time up blocks everything but ed22.org', () => {
+test('time up blocks everything, ed22.org included (1.4.4); /me and the page schemes are unchanged', () => {
   const cfg = { alwaysAllowHosts: ['ed22.org', 'khanacademy.org'], _timeBlock: () => 'time_limit' };
   assert.equal(blockReason('https://www.youtube.com/', cfg), 'time_limit');
   assert.equal(blockReason('https://khanacademy.org/', cfg), 'time_limit');
-  assert.equal(blockReason('https://us.ed22.org/browser', cfg), null);
+  assert.equal(blockReason('https://us.ed22.org/browser', cfg), 'time_limit');
+  assert.equal(blockReason('https://alpha.ed22.org/studio/x', cfg), 'time_limit');
   assert.equal(blockReason('https://us.ed22.org/me', cfg), 'parent_page');
+  assert.equal(blockReason('ed22://pages/blocked.html?r=time_limit', cfg), null); // our own blocked page still shows
+  assert.equal(blockReason('https://us.ed22.org/browser', { ...cfg, _timeBlock: () => null }), null);
   assert.equal(blockReason('https://www.youtube.com/', { ...cfg, _timeBlock: () => null }), null);
 });
 
