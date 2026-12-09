@@ -9,6 +9,13 @@
 
 ---
 
+## What's new in 1.4.1
+
+- **Parent area PIN shows the child.** The title reads "Parent area: <child name>" while a child is chosen (plain "Parent area" otherwise).
+- **Lock to Ed22 (on by default).** The browser only opens `https://us.ed22.org` pages under `lockAllowedPaths` (default `/browser` and `/studio`, with subpaths, query strings and hashes). Everything else, including other ed22.org hosts, shows the blocked page (reason `locked_to_ed22`). It uses the same block policy as every other rule, main frames only (a video embedded in an allowed page still loads). `/me` is the parent's page and stays blocked for the child (parent_page), lock or not. Home is still `https://us.ed22.org/browser`. Turn it off on one computer with `"lockToEd22": false` in `%ProgramData%\Ed22\22web.json`; change the pages with `"lockAllowedPaths": ["/browser", "/studio", "/library"]`. A child's `students/{sid}.appAccess['org~ed22~web22'].lockToEd22 = true` turns it on for that child even when the file says false (Manage has no switch for it yet).
+- **`?headless=1` on every ed22.org page** (`https://ed22.org` and `https://*.ed22.org`, main frame, GET). It is added before the page loads (one request, no second load); other query parameters and the hash are kept; `headless=true` or a second headless is replaced by one `headless=1`, so there is no redirect loop. Turn it off with `"ed22Headless": false`. Bookmarks and history are saved without the `headless` parameter, so bookmark ids (SHA-256 of the normalized URL) are the same as before.
+- **Time counts whenever 22Web is open with a child chosen.** Focused, behind another window, minimized, idle or playing a movie: it all counts toward the daily limit and the activity stats. Nothing counts on the sign-in screen or child picker. After sleep, time is capped so the gap isn't credited.
+
 ## What's new in 1.3.0
 - ed22.org pages get `window.ed22` (the parent's uid and name, the chosen child, the 22 Web screen-time rules and state, the
   version, the child's last 20 pages without query strings, and that child's bookmarks as `{url, title, img}`), set before the page's scripts run, plus an `ed22:ready` event.
@@ -22,7 +29,7 @@ The rules Little Explorer applies on Android tablets now apply inside 22Web on W
 - **Screen time.** 22Web reads the child's own Ed22 settings, the same ones Little Explorer uses:
   - allowed hours and daily minutes from `students/{studentId}.deviceTime` (*Managed device settings* in /me);
   - the 22 Web App tool rules `students/{studentId}.appAccess["org~ed22~web22"]` (hours, minutes per day, per day of week, or off).
-  The rule code is Little Explorer's own (`src/main/vendor/edDeviceTime.js`, `edRules.js`, copied unchanged). Minutes the child used today on the parent's Little Explorer tablets (`status.deviceTime`) count toward the daily limit. When time is up, every site except ed22.org shows a **Time's up** page with the next time browsing opens; Home still works. A parent can **Give 30 more minutes** in *Parent area → Settings* (PIN). Time counts the same way as the stats (window in front and someone at the keyboard, or sound playing).
+  The rule code is Little Explorer's own (`src/main/vendor/edDeviceTime.js`, `edRules.js`, copied unchanged). Minutes the child used today on the parent's Little Explorer tablets (`status.deviceTime`) count toward the daily limit. When time is up, every site except ed22.org shows a **Time's up** page with the next time browsing opens; Home still works. A parent can **Give 30 more minutes** in *Parent area → Settings* (PIN). Time counts the same way as the stats (the whole time 22Web is open with a child chosen, focused or not).
 - **Picture filter.** Every 2.5 s, 22Web checks the pictures on the page and the visible page on this computer, with the same model as Android (GantMan NSFW MobileNet v2, converted to ONNX; `model/nsfw.onnx`). Explicit pictures are blurred. When blurring isn't enough (a background image, a video, a canvas), the page is covered and its media paused, with a **Go back** button. Each flag is sent to `/project/mobile/cloud/filterCheck` in the Android report shape, tagged with the studentId: page and picture addresses plus scores, **never pixels**, at most 30 an hour. Reports are queued while offline.
 - **Camera, microphone and location.** In *Parent area → Settings* a parent can allow or block each one separately for web pages. All three default to **Allow**. A blocked request is denied. IT can set the defaults with `cameraAccess`, `microphoneAccess` and `locationAccess` (`"allow"` / `"block"`).
 - **Mixed content** (http pictures, scripts or frames on an https page) is blocked, as on Android.
@@ -129,7 +136,7 @@ src/renderer/    browser UI (tabs, address bar, Ed22 parent area), blocked page
 | `download` | a download completes or is blocked | host, filename, state |
 | `app_start` / `app_stop`, `report_sent` / `report_failed`, `retention_prune`, `tamper_detected` | system events | — |
 
-Time only counts while the 22Web window is focused **and** the computer has had input within `idleThresholdSec`, **or** while the active tab is playing audio (so a video lesson counts). After sleep, time is capped so the gap isn't credited.
+Time counts for the whole time 22Web is open with a child chosen (window focused or not, minimized or not, idle or not). After sleep, time is capped so the gap isn't credited.
 
 Subresources (ads, images, scripts, iframes) are **not** logged, and neither are typed text, form contents, passwords or page content. Set `logFullUrl: true` to keep query strings (and therefore search terms), and `logPageTitles: true` to record page titles.
 
@@ -193,6 +200,8 @@ Payload (abridged):
 | `alwaysAllowHosts` | `["ed22.org"]` | Never blocked |
 | `categoryOverrides` | `{}` | Re-categorise domains for your school |
 | `blockDownloads` / `blockedDownloadExtensions` | executables blocked | Download control |
+| `lockToEd22` + `lockAllowedPaths` | `true`, `["/browser","/studio"]` | Only `https://us.ed22.org` pages under those paths open |
+| `ed22Headless` | `true` | Adds `?headless=1` to ed22.org pages |
 | `autoUpdate` | `true` | Windows installed copy: download new versions and install them when 22Web starts or quits |
 | `allowDevTools` | `false` | DevTools and view-source shortcuts disabled |
 | `cameraAccess` / `microphoneAccess` / `locationAccess` | `"allow"` | Default for each; a parent's choice in the Parent area wins |

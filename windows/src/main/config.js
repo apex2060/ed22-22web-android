@@ -10,6 +10,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { cleanLockPaths } = require('./policy');
 
 /** Home, the start page and every new tab. Fixed on purpose: a managed config cannot change it. */
 const HOME_URL = 'https://us.ed22.org/browser';
@@ -62,6 +63,14 @@ const DEFAULTS = Object.freeze({
   filterScanIntervalMs: 2500,
   filterEndpoint: 'https://us.ed22.org/project/mobile/cloud/filterCheck',
 
+  // Lock to Ed22 (on by default): the browser only opens https://us.ed22.org pages under lockAllowedPaths (and their subpaths,
+  // with any query string). Everything else shows the blocked page. /me is the parent's page and stays blocked for the child.
+  // Set false to turn the lock off on this computer. A child's appAccess['org~ed22~web22'].lockToEd22 === true turns it on for that child.
+  lockToEd22: true,
+  lockAllowedPaths: ['/browser', '/studio'],
+  // ed22.org pages (main frame) always get ?headless=1 (hides the site's own toolbar). Set false to stop adding it.
+  ed22Headless: true,
+
   autoUpdate: true, // Windows installed copy: download new versions and install them when 22Web starts or quits
   allowDevTools: false,
   logDir: '', // empty = <userData>/ed22-secure-log
@@ -94,6 +103,9 @@ function loadConfig() {
   cfg.historyRetentionDays = Math.max(1, Number(cfg.historyRetentionDays) || DEFAULTS.historyRetentionDays);
   cfg.filterScanIntervalMs = Math.min(30000, Math.max(1000, Number(cfg.filterScanIntervalMs) || DEFAULTS.filterScanIntervalMs));
   cfg.homepage = HOME_URL;
+  cfg.lockToEd22 = cfg.lockToEd22 !== false && cfg.lockToEd22 !== 'false' && cfg.lockToEd22 !== 0;
+  cfg.lockAllowedPaths = cleanLockPaths(cfg.lockAllowedPaths);
+  cfg.ed22Headless = cfg.ed22Headless !== false && cfg.ed22Headless !== 'false' && cfg.ed22Headless !== 0;
   // The home page and the Ed22 sites must always load, whatever the block lists say.
   cfg.alwaysAllowHosts = [...new Set([...(Array.isArray(cfg.alwaysAllowHosts) ? cfg.alwaysAllowHosts : []), 'ed22.org'])];
   return { config: cfg, source };

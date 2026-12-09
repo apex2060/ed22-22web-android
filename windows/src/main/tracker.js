@@ -2,8 +2,9 @@
 /**
  * Tracker — measures active time per site/category.
  *
- * Time counts only when the browser window is focused AND the student is not
- * idle, OR when the active tab is playing audio (e.g. watching a video lesson).
+ * Time counts for the whole time the browser is open with a child chosen (getActive returns a site only then):
+ * window focused or not, minimized or not, someone at the keyboard or not. A movie left playing in the browser and
+ * another window clicked still counts (Ryan, Dec 9). A tick longer than 3 intervals (sleep) is capped.
  * Time is buffered in memory and flushed to the SecureLog every minute, on
  * site change at a day boundary, on suspend/lock, and on quit.
  */
@@ -48,8 +49,7 @@ class Tracker {
 
     const a = this.getActive();
     if (a && a.host) {
-      const engaged = a.audible || (a.focused && this.getIdleSeconds() < this.idleThresholdSec);
-      if (engaged) this.pending.set(a.host, (this.pending.get(a.host) || 0) + dt);
+      this.pending.set(a.host, (this.pending.get(a.host) || 0) + dt);
     }
     if (t - this.lastFlush >= this.flushMs) this.flush();
   }

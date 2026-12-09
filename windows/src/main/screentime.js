@@ -29,9 +29,21 @@ function settingsOf(student) {
   const t = s.deviceTime && typeof s.deviceTime === 'object' ? s.deviceTime : {};
   const a = s.appAccess && typeof s.appAccess === 'object' ? s.appAccess[APP_KEY] : null;
   return {
+    // Optional per-child lock to Ed22 (appAccess['org~ed22~web22'].lockToEd22 === true). Manage has no switch for it yet.
+    lockToEd22: !!(a && typeof a === 'object' && (!a.package || a.package === PKG) && a.lockToEd22 === true),
     deviceTime: { windows: Array.isArray(t.windows) ? t.windows : [], limits: Array.isArray(t.limits) ? t.limits : [] },
     app: a && typeof a === 'object' && (!a.package || a.package === PKG) ? { off: a.off === true, rules: Array.isArray(a.rules) ? a.rules : [] } : null,
   };
+}
+
+/**
+ * Milliseconds to credit to the child for the time since the last tick. Every moment the app is open with a child chosen
+ * counts: window focused or not, minimized or not, someone at the keyboard or not (a movie left playing is use). Nothing counts
+ * with no child chosen (sign-in screen, child picker). The gap is capped (sleep or a stalled app never credits hours).
+ */
+function countableMs({ ready, now, last, capMs = 10000 }) {
+  if (!ready || !(last > 0) || !(now > last)) return 0;
+  return Math.min(now - last, capMs);
 }
 
 /** Active-time chunks per child: {sid: [[fromMs, toMs], ...]} kept 8 days. */
@@ -108,4 +120,4 @@ function tabletMinutes(devices, sid, now) {
   return sec / 60;
 }
 
-module.exports = { settingsOf, Usage, timeState, tabletMinutes, PKG, APP_KEY, EXTRA_MS };
+module.exports = { countableMs, settingsOf, Usage, timeState, tabletMinutes, PKG, APP_KEY, EXTRA_MS };
