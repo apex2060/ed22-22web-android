@@ -100,13 +100,15 @@ function blockReason(url, config, opts = {}) {
   if (u.protocol === 'ed22:' || url === 'about:blank') return null;
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'scheme_not_allowed';
   const host = u.hostname.toLowerCase();
+  const ed22 = isEd22Host(host.replace(/\.+$/, '')); // "us.ed22.org." (trailing dot) is still ed22.org
   // Parent account pages (/me and /me/*) on any ed22.org host are blocked for the child.
   // This must run before alwaysAllowHosts, which would otherwise let us.ed22.org/me through.
   // Home (/browser) and other ed22 paths stay allowed.
-  if (isEd22Host(host) && isParentMePath(u.pathname)) return 'parent_page';
-  // Lock to Ed22 (config._lock() returns the allowed path list while the lock is on, else null): the child can only
-  // navigate to https://us.ed22.org/<allowed path>. It goes before alwaysAllowHosts so other ed22.org hosts are shut too.
-  if (!opts.subFrame && typeof config._lock === 'function') {
+  if (ed22 && isParentMePath(u.pathname)) return 'parent_page';
+  // Lock to Ed22 (config._lock() returns the allowed path list while the lock is on, else null): it only limits ed22.org
+  // pages. On ed22.org and *.ed22.org the child can only navigate to https://us.ed22.org/<allowed path>. It goes before
+  // alwaysAllowHosts so other ed22.org hosts and paths are shut too. Other sites ignore the lock and follow the rules below.
+  if (!opts.subFrame && ed22 && typeof config._lock === 'function') {
     const paths = config._lock();
     if (paths && !lockAllows(url, paths)) return 'locked_to_ed22';
   }

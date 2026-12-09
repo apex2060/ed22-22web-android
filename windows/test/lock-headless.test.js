@@ -75,8 +75,11 @@ test('lock: allowed path check (subpaths, query strings, hashes) and what is shu
 test('lock: uses the existing block policy (blockReason), main frames only, off when no lock', () => {
   assert.equal(blockReason('https://us.ed22.org/browser?headless=1', locked()), null);
   assert.equal(blockReason('https://us.ed22.org/studio/x', locked()), null);
-  assert.equal(blockReason('https://www.google.com/', locked()), 'locked_to_ed22');
   assert.equal(blockReason('https://alpha.ed22.org/browser', locked()), 'locked_to_ed22');
+  assert.equal(blockReason('https://other.ed22.org/', locked()), 'locked_to_ed22');
+  assert.equal(blockReason('https://ed22.org/browser', locked()), 'locked_to_ed22');
+  assert.equal(blockReason('http://us.ed22.org/browser', locked()), 'locked_to_ed22');
+  assert.equal(blockReason('https://us.ed22.org./project/x', locked()), 'locked_to_ed22');
   assert.equal(blockReason('https://us.ed22.org/project/x', locked()), 'locked_to_ed22');
   assert.equal(blockReason('https://us.ed22.org/', locked()), 'locked_to_ed22');
   // /me is still the parent's page: the older parent_page rule wins, lock or not
@@ -88,6 +91,34 @@ test('lock: uses the existing block policy (blockReason), main frames only, off 
   assert.equal(blockReason('https://www.google.com/', locked({ _lock: () => null })), null);
   assert.equal(blockReason('https://www.google.com/', { alwaysAllowHosts: ['ed22.org'] }), null);
   assert.equal(blockReason('ed22://pages/blocked.html?r=x', locked()), null);
+});
+
+test('lock: only limits ed22.org; other sites ignore it and follow the normal rules (1.4.2 fix)', () => {
+  // external sites are allowed with the lock on
+  for (const u of ['https://www.google.com/', 'https://www.google.com/search?q=x', 'https://www.youtube.com/watch?v=x', 'https://en.wikipedia.org/wiki/Cat',
+    'http://example.com/', 'https://ed22.org.evil.example/project/x', 'https://noted22.org/']) assert.equal(blockReason(u, locked()), null, u);
+  // allowed ed22 pages
+  for (const u of ['https://us.ed22.org/browser', 'https://us.ed22.org/browser/books/1?headless=1#x', 'https://us.ed22.org/studio', 'https://us.ed22.org/studio/a?b=1'])
+    assert.equal(blockReason(u, locked()), null, u);
+  // other ed22 paths and hosts
+  for (const u of ['https://us.ed22.org/', 'https://us.ed22.org/project/x', 'https://other.ed22.org/', 'https://other.ed22.org/browser', 'https://us.ed22.org/browserx'])
+    assert.equal(blockReason(u, locked()), 'locked_to_ed22', u);
+  // /me is still parent_page
+  assert.equal(blockReason('https://us.ed22.org/me', locked()), 'parent_page');
+  // external sites still get blocked by the normal rules with the lock on
+  const strict = locked({ allowlistOnly: true, allowedHosts: ['wikipedia.org'] });
+  assert.equal(blockReason('https://www.google.com/', strict), 'not_on_allowlist');
+  assert.equal(blockReason('https://en.wikipedia.org/wiki/Cat', strict), null);
+  assert.equal(blockReason('https://us.ed22.org/browser', strict), null);
+  assert.equal(blockReason('https://us.ed22.org/project/x', strict), 'locked_to_ed22');
+  assert.equal(blockReason('https://bad.example/', locked({ blockedHosts: ['bad.example'] })), 'blocked_host');
+  // screen time still applies to external sites, not ed22
+  const out = locked({ _timeBlock: () => 'out_of_time' });
+  assert.equal(blockReason('https://www.google.com/', out), 'out_of_time');
+  assert.equal(blockReason('https://us.ed22.org/browser', out), null);
+  // same result as with no lock for external sites
+  const plain = { alwaysAllowHosts: ['ed22.org'], allowlistOnly: true, allowedHosts: ['google.com'] };
+  for (const u of ['https://www.google.com/', 'https://www.bing.com/']) assert.equal(blockReason(u, { ...plain, _lock: () => PATHS }), blockReason(u, plain), u);
 });
 
 test('lock: managed file key, per-child key, defaults (on)', () => {

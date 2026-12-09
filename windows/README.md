@@ -9,10 +9,14 @@
 
 ---
 
+## What's new in 1.4.2
+
+- **Lock to Ed22 only limits ed22.org pages.** In 1.4.1 the lock blocked every site outside `us.ed22.org` `/browser` and `/studio`, including the open web (google.com and so on). Now the lock only applies to `ed22.org` and `*.ed22.org`: there, only `https://us.ed22.org` pages under `lockAllowedPaths` open, and other ed22 paths and hosts show the blocked page (`locked_to_ed22`). Every other site ignores the lock and follows the normal rules (allowlist-only, blocked hosts, categories, screen time) exactly as in 1.4.0. Still on by default; `/me` is still blocked (parent_page).
+
 ## What's new in 1.4.1
 
 - **Parent area PIN shows the child.** The title reads "Parent area: <child name>" while a child is chosen (plain "Parent area" otherwise).
-- **Lock to Ed22 (on by default).** The browser only opens `https://us.ed22.org` pages under `lockAllowedPaths` (default `/browser` and `/studio`, with subpaths, query strings and hashes). Everything else, including other ed22.org hosts, shows the blocked page (reason `locked_to_ed22`). It uses the same block policy as every other rule, main frames only (a video embedded in an allowed page still loads). `/me` is the parent's page and stays blocked for the child (parent_page), lock or not. Home is still `https://us.ed22.org/browser`. Turn it off on one computer with `"lockToEd22": false` in `%ProgramData%\Ed22\22web.json`; change the pages with `"lockAllowedPaths": ["/browser", "/studio", "/library"]`. A child's `students/{sid}.appAccess['org~ed22~web22'].lockToEd22 = true` turns it on for that child even when the file says false (Manage has no switch for it yet).
+- **Lock to Ed22 (on by default).** The browser only opens `https://us.ed22.org` pages under `lockAllowedPaths` (default `/browser` and `/studio`, with subpaths, query strings and hashes). Other ed22 paths and other ed22.org hosts show the blocked page (reason `locked_to_ed22`). *(1.4.2: sites outside ed22.org are not affected by the lock.)* It uses the same block policy as every other rule, main frames only (a video embedded in an allowed page still loads). `/me` is the parent's page and stays blocked for the child (parent_page), lock or not. Home is still `https://us.ed22.org/browser`. Turn it off on one computer with `"lockToEd22": false` in `%ProgramData%\Ed22\22web.json`; change the pages with `"lockAllowedPaths": ["/browser", "/studio", "/library"]`. A child's `students/{sid}.appAccess['org~ed22~web22'].lockToEd22 = true` turns it on for that child even when the file says false (Manage has no switch for it yet).
 - **`?headless=1` on every ed22.org page** (`https://ed22.org` and `https://*.ed22.org`, main frame, GET). It is added before the page loads (one request, no second load); other query parameters and the hash are kept; `headless=true` or a second headless is replaced by one `headless=1`, so there is no redirect loop. Turn it off with `"ed22Headless": false`. Bookmarks and history are saved without the `headless` parameter, so bookmark ids (SHA-256 of the normalized URL) are the same as before.
 - **Time counts whenever 22Web is open with a child chosen.** Focused, behind another window, minimized, idle or playing a movie: it all counts toward the daily limit and the activity stats. Nothing counts on the sign-in screen or child picker. After sleep, time is capped so the gap isn't credited.
 
@@ -200,7 +204,7 @@ Payload (abridged):
 | `alwaysAllowHosts` | `["ed22.org"]` | Never blocked |
 | `categoryOverrides` | `{}` | Re-categorise domains for your school |
 | `blockDownloads` / `blockedDownloadExtensions` | executables blocked | Download control |
-| `lockToEd22` + `lockAllowedPaths` | `true`, `["/browser","/studio"]` | Only `https://us.ed22.org` pages under those paths open |
+| `lockToEd22` + `lockAllowedPaths` | `true`, `["/browser","/studio"]` | On ed22.org, only `https://us.ed22.org` pages under those paths open; other sites follow the normal rules |
 | `ed22Headless` | `true` | Adds `?headless=1` to ed22.org pages |
 | `autoUpdate` | `true` | Windows installed copy: download new versions and install them when 22Web starts or quits |
 | `allowDevTools` | `false` | DevTools and view-source shortcuts disabled |

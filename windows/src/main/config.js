@@ -63,8 +63,9 @@ const DEFAULTS = Object.freeze({
   filterScanIntervalMs: 2500,
   filterEndpoint: 'https://us.ed22.org/project/mobile/cloud/filterCheck',
 
-  // Lock to Ed22 (on by default): the browser only opens https://us.ed22.org pages under lockAllowedPaths (and their subpaths,
-  // with any query string). Everything else shows the blocked page. /me is the parent's page and stays blocked for the child.
+  // Lock to Ed22 (on by default): it only limits ed22.org pages. On ed22.org and *.ed22.org the browser only opens
+  // https://us.ed22.org pages under lockAllowedPaths (and their subpaths, with any query string); other ed22 paths and hosts
+  // show the blocked page. Other sites ignore the lock and follow the normal rules. /me is the parent's page and stays blocked.
   // Set false to turn the lock off on this computer. A child's appAccess['org~ed22~web22'].lockToEd22 === true turns it on for that child.
   lockToEd22: true,
   lockAllowedPaths: ['/browser', '/studio'],
