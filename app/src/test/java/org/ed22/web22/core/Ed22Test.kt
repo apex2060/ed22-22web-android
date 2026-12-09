@@ -23,6 +23,55 @@ class Ed22Test {
         assertEquals("https://example.com/", Policy.withHeadless("https://example.com/"))
     }
 
+    @Test fun lockToEd22() {
+        val cfg = PolicyConfig(); val lock = Gate(lockEd22 = true)
+        fun r(u: String, g: Gate = lock) = Policy.blockReason(u, cfg, null, g)
+        // off by default: nothing changes
+        assertNull(r("https://us.ed22.org/library", Gate())); assertNull(r("https://www.ed22.org/", Gate()))
+        // on: only https us.ed22.org under /browser or /studio (subpaths, query, hash)
+        for (ok in listOf("https://us.ed22.org/browser", "https://us.ed22.org/browser/", "https://us.ed22.org/browser?headless=true#x",
+            "https://us.ed22.org/studio/a/b?x=1", "https://US.ED22.ORG/Browser", "https://us.ed22.org:443/studio")) assertNull(ok, r(ok))
+        for (bad in listOf("https://us.ed22.org/", "https://us.ed22.org/library", "https://us.ed22.org/browserx", "https://us.ed22.org/x/browser",
+            "https://ed22.org/browser", "https://www.ed22.org/browser", "https://eu.ed22.org/studio", "http://us.ed22.org/browser",
+            "https://us.ed22.org./browser", "https://ed22.org./", "https://us.ed22.org:8443/browser", "https://u@us.ed22.org/browser",
+            "https://us.ed22.org/browser/..%2flibrary", "https://us.ed22.org/browser/../library", "https://us.ed22.org/browser/%2e%2e/x")) assertEquals(bad, "locked_to_ed22", r(bad))
+        // /me stays blocked (also encoded and with a trailing dot); other sites are not affected
+        assertEquals("parent_page", r("https://us.ed22.org/me")); assertEquals("parent_page", r("https://us.ed22.org/%6de/x"))
+        assertEquals("parent_page", Policy.blockReason("https://us.ed22.org./me", cfg))
+        assertNull(r("https://www.google.com/")); assertNull(r("https://www.youtube.com/watch?v=1"))
+        assertEquals("not_on_allowlist", Policy.blockReason("https://www.google.com/", PolicyConfig(allowlistOnly = true), null, lock))
+    }
+
+    @Test fun timeUpBlocksOutsideSitesOnly() {
+        val up = Gate(timeUp = "time_limit"); val cfg = PolicyConfig()
+        assertEquals("time_limit", Policy.blockReason("https://www.google.com/", cfg, null, up))
+        assertNull(Policy.blockReason("https://us.ed22.org/browser", cfg, null, up))
+        assertEquals("parent_page", Policy.blockReason("https://us.ed22.org/me", cfg, null, up))
+        assertNull(Policy.blockReason("https://www.google.com/", cfg, null, Gate()))
+    }
+
+    @Test fun lockReadFromStudentDoc() {
+        fun doc(entry: String) = """{"fields":{"appAccess":{"mapValue":{"fields":{"org~ed22~web22":{"mapValue":{"fields":$entry}}}}}}}"""
+        assertTrue(ChildAccess.lockFromStudentDoc(doc("""{"lockToEd22":{"booleanValue":true}}""")))
+        assertTrue(ChildAccess.lockFromStudentDoc(doc("""{"package":{"stringValue":"org.ed22.web22"},"lockToEd22":{"booleanValue":true}}""")))
+        assertFalse(ChildAccess.lockFromStudentDoc(doc("""{"package":{"stringValue":"org.other"},"lockToEd22":{"booleanValue":true}}""")))
+        assertFalse(ChildAccess.lockFromStudentDoc(doc("""{"lockToEd22":{"booleanValue":false}}""")))
+        assertFalse(ChildAccess.lockFromStudentDoc(doc("""{"lockToEd22":{"stringValue":"true"}}""")))
+        assertFalse(ChildAccess.lockFromStudentDoc("""{"fields":{"appAccess":{"mapValue":{"fields":{"org~ed22~other":{"mapValue":{"fields":{"lockToEd22":{"booleanValue":true}}}}}}}}}"""))
+        assertFalse(ChildAccess.lockFromStudentDoc("""{"name":"projects/x/documents/students/s1"}""")); assertFalse(ChildAccess.lockFromStudentDoc("nope")); assertFalse(ChildAccess.lockFromStudentDoc(null))
+    }
+
+    @Test fun timeUpFromLittleExplorerAccess() {
+        fun tool(allowed: Boolean, left: Long?, why: String = "ok") = SiteContext.tool(mapOf("access" to mapOf("allowed" to allowed, "why" to why, "leftMs" to left)))
+        assertNull(ChildAccess.timeUp(null, 0))                                  // no kiosk / no child = no limit
+        assertNull(ChildAccess.timeUp(tool(true, null), 3_600_000))              // no limit
+        assertNull(ChildAccess.timeUp(tool(true, 600_000), 599_999))
+        assertEquals("time_limit", ChildAccess.timeUp(tool(true, 600_000), 600_000)) // counted down locally to 0
+        assertEquals("time_window", ChildAccess.timeUp(tool(false, 0, "window"), 0))
+        assertEquals("time_off", ChildAccess.timeUp(tool(false, 0, "off"), 0))
+        assertEquals("time_xy", ChildAccess.timeUp(tool(false, 0, "../x y"), 0)) // odd reasons are cleaned
+    }
+
     @Test fun historySyncBuildsUploadsAndDedupes() {
         val dir = Files.createTempDirectory("hs").toFile()
         val zone = ZoneId.systemDefault()

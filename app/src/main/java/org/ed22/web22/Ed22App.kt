@@ -2,6 +2,7 @@ package org.ed22.web22
 
 import android.app.Application
 import android.os.Build
+import android.os.SystemClock
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -123,6 +124,27 @@ class Ed22App : Application() {
 
     private data class SiteInfo(val sid: String, val name: String, val tool: Map<String, Any?>?, val uid: String, val at: Long)
     @Volatile private var siteInfo: SiteInfo? = null
+    /** lockToEd22 for one child (the last answer; kept when a refresh fails). */
+    @Volatile private var lock: Pair<String, Boolean>? = null
+
+    /**
+     * What the parent set that 22 Web enforces itself: lockToEd22 (off unless the parent turned it on, read from students/{sid}.appAccess
+     * with the parent's token, refreshed with [site]) and time up (Little Explorer's access for this tool, counted down between refreshes).
+     */
+    fun gate(): org.ed22.web22.core.Gate {
+        val sid = studentId
+        val info = siteInfo?.takeIf { it.sid == sid }
+        return org.ed22.web22.core.Gate(
+            lockEd22 = lock?.let { it.first == sid && it.second } == true,
+            timeUp = info?.let { org.ed22.web22.core.ChildAccess.timeUp(it.tool, SystemClock.elapsedRealtime() - it.at) },
+        )
+    }
+
+    private fun refreshLock(sid: String) {
+        val token = bookmarkToken() ?: return
+        val doc = BookmarkClient.student(token, sid) ?: return
+        lock = sid to org.ed22.web22.core.ChildAccess.lockFromStudentDoc(doc)
+    }
 
     /**
      * The child's name + 22 Web tool from Little Explorer (getCurrentChild / getToolInstance) and the parent's uid (the site token
@@ -131,13 +153,19 @@ class Ed22App : Application() {
     private fun site(): SiteInfo? {
         val sid = studentId
         if (sid.isEmpty()) return null
-        siteInfo?.let { if (it.sid == sid && System.currentTimeMillis() - it.at < 5 * 60_000) return it }
+        // Refresh every 5 minutes, every 30 s while out of time (so extra time from a parent opens it again soon).
+        siteInfo?.let {
+            val age = SystemClock.elapsedRealtime() - it.at
+            val ttl = if (org.ed22.web22.core.ChildAccess.timeUp(it.tool, age) != null) 30_000L else 5 * 60_000L
+            if (it.sid == sid && age < ttl) return it
+        }
         val child = KioskLink.request(this, "getCurrentChild")
         val name = (child?.get("studentId") as? String)?.takeIf { it == sid }?.let { child["name"] as? String }.orEmpty()
         val tool = org.ed22.web22.core.SiteContext.tool(KioskLink.request(this, "getToolInstance", mapOf("studentId" to sid)))
         val uid = try { KioskLink.siteToken(this)?.second } catch (e: Exception) { null }.orEmpty()
         if (uid.isNotEmpty()) parentUid = uid
-        return SiteInfo(sid, name, tool, uid, System.currentTimeMillis()).also { siteInfo = it }
+        try { refreshLock(sid) } catch (e: Exception) { }
+        return SiteInfo(sid, name, tool, uid, SystemClock.elapsedRealtime()).also { siteInfo = it }
     }
 
     /** window.ed22 for the current child (null = none). Reads the local log and may ask the kiosk: off the main thread. */
