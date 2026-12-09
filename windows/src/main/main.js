@@ -6,6 +6,7 @@ const {
   app, BaseWindow, WebContentsView, ipcMain, session: electronSession, powerMonitor, safeStorage, net, protocol, Menu,
 } = require('electron');
 const path = require('path');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 
@@ -27,6 +28,7 @@ const F = require('./imagefilter');
 const { ImageGuard, Classifier } = require('./imageguard');
 const crypto = require('crypto');
 const { buildSiteContext, siteReply } = require('./sitecontext');
+const { Updater } = require('./updater');
 const { BookmarkStore, bookmarkCollection, pickImage, normalizeUrl, PAGE_IMAGE_JS } = require('./bookmarks');
 
 const UI_HEIGHT = 86;
@@ -44,7 +46,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 let config, configSource, log, categorizer, tracker, reporter, keyProtection;
-let client, sessions, history, historySync, bookmarkStore;
+let client, sessions, history, historySync, bookmarkStore, updater;
+let updateQuitDone = false;
 // Sign-in state. Nothing but the gate is shown until step === 'ready' (code accepted AND a child chosen).
 //   session = { uid, refreshToken, studentId, studentName, pin, lock }   tokens = { idToken, expiresAt }
 let session = null;
@@ -1014,7 +1017,7 @@ async function restoreSession() {
 
 // ---------------- startup ----------------
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   ({ config, source: configSource } = loadConfig());
   categorizer = new Categorizer(config.categoryOverrides);
   config._categorizer = categorizer;
@@ -1058,6 +1061,22 @@ app.whenReady().then(() => {
   });
   bookmarkStore.start();
   log.append('app_start', { version: app.getVersion(), chromium: process.versions.chrome, configSource, keyProtection });
+
+  // Auto-update (Windows installed copy only; a portable copy only logs that a newer version exists; see updater.js).
+  // A setup downloaded earlier is installed now, before any window or sign-in, so nobody is interrupted.
+  if (process.platform === 'win32' && app.isPackaged && config.autoUpdate !== false) {
+    updater = new Updater({
+      dir: path.join(app.getPath('userData'), 'ed22-update'),
+      currentVersion: app.getVersion(),
+      projectId: config.firebaseProjectId,
+      canInstall: !process.env.PORTABLE_EXECUTABLE_FILE,
+      fetchImpl: (url, opts) => net.fetch(url, opts),
+      spawnImpl: spawn,
+      log: (type, data) => log.append(type, data),
+    });
+    if (await updater.installStaged().catch(() => false)) return app.quit();
+    updater.start();
+  }
 
   const ses = electronSession.fromPartition(PARTITION);
   ses.protocol.handle('ed22', (req) => {
@@ -1141,8 +1160,16 @@ app.on('activate', () => {
 });
 
 let stopping = false;
-app.on('before-quit', () => {
-  if (stopping || !log) return;
+app.on('before-quit', (e) => {
+  // Quitting is the other safe moment to install a downloaded update. Wait for setup to start (at most 90 s), then quit.
+  if (updater && !updateQuitDone) {
+    updateQuitDone = true;
+    e.preventDefault();
+    updater.stop();
+    Promise.race([updater.installStaged().catch(() => false), new Promise((r) => setTimeout(r, 90000))]).finally(() => app.quit());
+    return;
+  }
+  if (stopping || !log || !tracker) return;
   stopping = true;
   tracker.stop();
   reporter.stop();

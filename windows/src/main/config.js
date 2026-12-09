@@ -62,6 +62,7 @@ const DEFAULTS = Object.freeze({
   filterScanIntervalMs: 2500,
   filterEndpoint: 'https://us.ed22.org/project/mobile/cloud/filterCheck',
 
+  autoUpdate: true, // Windows installed copy: download new versions and install them when 22Web starts or quits
   allowDevTools: false,
   logDir: '', // empty = <userData>/ed22-secure-log
 });

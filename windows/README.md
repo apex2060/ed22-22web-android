@@ -193,6 +193,7 @@ Payload (abridged):
 | `alwaysAllowHosts` | `["ed22.org"]` | Never blocked |
 | `categoryOverrides` | `{}` | Re-categorise domains for your school |
 | `blockDownloads` / `blockedDownloadExtensions` | executables blocked | Download control |
+| `autoUpdate` | `true` | Windows installed copy: download new versions and install them when 22Web starts or quits |
 | `allowDevTools` | `false` | DevTools and view-source shortcuts disabled |
 | `cameraAccess` / `microphoneAccess` / `locationAccess` | `"allow"` | Default for each; a parent's choice in the Parent area wins |
 | `imageFilterEnabled` | `true` | Picture filter on or off |
@@ -201,6 +202,14 @@ Payload (abridged):
 | `filterScanIntervalMs` | `2500` | How often pages are checked (1000–30000) |
 
 Built in and always on: no incognito or guest mode, and no `<webview>`. Pages can't launch external apps. `file://` and other non-web schemes are blocked. Popups open as normal, tracked tabs. Only one instance can run, and launching with `--remote-debugging-port` is refused.
+
+## Automatic updates (Windows installed copy)
+
+22Web looks for a newer version 2 minutes after it starts and every 6 hours. It reads `windows.web22` (`versionName`, `url`, `sha256`) from the public Firestore doc `content/apps`, the same field the /browser page uses for its Install link. If the version is newer, 22Web downloads the setup file into its data folder and checks the SHA-256. The `url` must be a setup file on this repo's GitHub releases (`22Web-Setup-<versionName>.exe`).
+
+The downloaded setup is installed silently at a safe moment: the next time 22Web starts (before any window or sign-in) or when it is quit, never while someone is using it. The same or an older version is never installed. Setup reopens 22Web when it finishes. Because the install is per machine, Windows asks for administrator approval. If that is declined (for example on a child's standard account), 22Web keeps working and asks again after 24 hours. A portable copy is never updated; it only writes `update_available` to the log. Set `"autoUpdate": false` in the managed config to turn all of this off. Log lines (`update_available`, `update_downloaded`, `update_install`, `update_failed`) hold versions and short reasons only.
+
+Versions before 1.4.0 have no updater, so each computer needs one manual install of 1.4.0 or later.
 
 ## Privacy and compliance notes
 
@@ -214,6 +223,6 @@ Student browsing data is an education record. Before rollout, confirm the follow
 ## Not yet included (suggested next steps)
 
 - Bookmarks, a downloads UI, find-in-page, and print-preview UI
-- Auto-update (`electron-updater`), code signing and notarisation
+- Code signing and notarisation
 - Category lists pulled from the Ed22 cloud instead of only the built-in list
 - A system-service log writer, for stronger protection against deletion
