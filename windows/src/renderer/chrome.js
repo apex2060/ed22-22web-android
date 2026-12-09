@@ -309,6 +309,7 @@ async function loadSettings() {
   else if (t.why === 'extra') now = `Extra time until ${whenText(t.extraUntil)}.`;
   else now = t.left === null ? 'No limit right now.' : `${t.left} min left today.`;
   $('st-now').textContent = `${now} ${used}${t.loadedAt ? '' : ' (Settings not loaded from Ed22 yet.)'}`;
+  loadUpdate();
 }
 for (const sel of document.querySelectorAll('[data-access]')) {
   sel.onchange = async () => {
@@ -323,6 +324,24 @@ $('st-more').onclick = async () => {
   $('st-msg').textContent = r.ok ? `30 more minutes, until ${whenText(r.until)}.` : 'Could not add time.';
   loadSettings();
 };
+
+// 22 Web version and updates (Settings tab). Polls while a check, download or install is running.
+let upTimer = null, upUrl = '';
+function showUpdate(r) {
+  clearTimeout(upTimer);
+  if (!r || r.error === 'locked') return r && showParentSection('pin');
+  $('up-version').textContent = `22 Web ${r.version}`;
+  $('up-status').textContent = r.restarting ? 'Restarting to install the update…' : r.text;
+  $('up-check').hidden = !r.canCheck;
+  $('up-restart').hidden = !r.canRestart || !!r.restarting;
+  upUrl = r.releaseUrl || '';
+  $('up-release').hidden = !upUrl;
+  if (/^(Checking|Downloading|Installing)/.test(r.text) && !parentEl.hidden) upTimer = setTimeout(async () => showUpdate(await api.parent.update()), 1000);
+}
+async function loadUpdate() { showUpdate(await api.parent.update()); }
+$('up-check').onclick = async () => { $('up-check').hidden = true; showUpdate(await api.parent.checkUpdate()); };
+$('up-restart').onclick = async () => { $('up-restart').hidden = true; showUpdate(await api.parent.restartUpdate()); };
+$('up-release').onclick = () => { if (upUrl) api.parent.openRelease(upUrl); };
 
 const leaveWith = async (fn) => {
   const r = await fn();

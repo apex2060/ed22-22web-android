@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
-const { Updater, parseVersion, compareVersions, parseOffer, URL_PREFIX } = require('../src/main/updater');
+const { Updater, parseVersion, compareVersions, parseOffer, statusView, friendlyError, URL_PREFIX } = require('../src/main/updater');
 
 const BYTES = Buffer.from('pretend installer');
 const SHA = crypto.createHash('sha256').update(BYTES).digest('hex');
@@ -44,7 +44,10 @@ test('versions compare numerically and only plain x.y.z counts', () => {
 });
 
 test('offer must be a github release setup file of this repo with a matching version and a sha256', () => {
-  assert.deepEqual(parseOffer(docFor('1.4.0')), { version: '1.4.0', url: urlFor('1.4.0'), sha256: SHA, portableUrl: 'x' });
+  assert.deepEqual(parseOffer(docFor('1.4.0')), { version: '1.4.0', url: urlFor('1.4.0'), sha256: SHA, portableUrl: 'x', releaseUrl: 'https://github.com/apex2060/ed22-22web-android/releases/tag/windows-1.4.0' });
+  // release link: only this repo's releases page, else the default tag page
+  assert.equal(parseOffer(docFor('1.4.0', { releaseUrl: s('https://github.com/apex2060/ed22-22web-android/releases/tag/windows-1.4.0') })).releaseUrl, 'https://github.com/apex2060/ed22-22web-android/releases/tag/windows-1.4.0');
+  assert.equal(parseOffer(docFor('1.4.0', { releaseUrl: s('https://evil.example/x') })).releaseUrl, 'https://github.com/apex2060/ed22-22web-android/releases/tag/windows-1.4.0');
   assert.equal(parseOffer(null), null);
   assert.equal(parseOffer({ fields: { apps: { arrayValue: {} } } }), null);
   assert.equal(parseOffer(docFor('1.4.0', { url: s('https://evil.example/22Web-Setup-1.4.0.exe') })), null);
@@ -153,4 +156,85 @@ test('a staged file that no longer matches its checksum is deleted, not run', as
   assert.equal(await u.installStaged(), false);
   assert.equal(spawnImpl.runs.length, 0);
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+// ---------- 1.4.3: version + update status in the Parent area, Check for updates, Restart to update ----------
+
+const T = () => '1:45 PM';
+
+test('status view: each state gives the text and buttons the Parent area shows', () => {
+  assert.deepEqual(statusView(null, T), { text: 'Updates are checked only by the installed Windows app.', canCheck: false, canRestart: false, releaseUrl: '' });
+  assert.match(statusView({ state: 'idle', checkedAt: 0 }, T).text, /^Not checked yet/);
+  assert.equal(statusView({ state: 'idle' }, T).canCheck, true);
+  assert.deepEqual(statusView({ state: 'checking', checkedAt: 0 }, T), { text: 'Checking for updates…', canCheck: false, canRestart: false, releaseUrl: '' });
+  assert.equal(statusView({ state: 'downloading', version: '1.4.3' }, T).text, 'Downloading update 1.4.3…');
+  assert.deepEqual(statusView({ state: 'none', checkedAt: 1 }, T), { text: 'Up to date (checked 1:45 PM)', canCheck: true, canRestart: false, releaseUrl: '' });
+  assert.deepEqual(statusView({ state: 'staged', version: '1.4.3', checkedAt: 1 }, T), { text: 'Update 1.4.3 downloaded. It installs when you restart.', canCheck: false, canRestart: true, releaseUrl: '' });
+  const port = statusView({ state: 'portable', version: '1.4.3', releaseUrl: 'https://github.com/apex2060/ed22-22web-android/releases/tag/windows-1.4.3', checkedAt: 1 }, T);
+  assert.equal(port.text, 'Update 1.4.3 is available. Portable copy: download the update from the release page.');
+  assert.equal(port.releaseUrl, 'https://github.com/apex2060/ed22-22web-android/releases/tag/windows-1.4.3');
+  assert.equal(port.canRestart, false);
+  assert.equal(statusView({ state: 'error', error: 'no internet connection', checkedAt: 1 }, T).text, 'Could not check for updates (checked 1:45 PM): no internet connection');
+  assert.match(statusView({ state: 'installing', version: '1.4.3' }, T).text, /administrator approval/);
+  assert.equal(friendlyError(new Error('checksum mismatch')), 'the download did not match its checksum, so it was thrown away');
+  assert.equal(friendlyError(new Error('content/apps 503')), 'the server answered 503');
+  assert.equal(friendlyError(new TypeError('fetch failed')), 'no internet connection');
+});
+
+test('status follows check(): up to date, downloaded, portable, error, never a downgrade', async () => {
+  const up = make({ current: '1.4.0' });
+  assert.equal(up.u.status.state, 'idle');
+  await up.u.check();
+  assert.equal(up.u.status.state, 'none');
+  assert.ok(up.u.status.checkedAt > 0);
+  const older = make({ current: '1.4.3', doc: docFor('1.4.2') });
+  await older.u.check();
+  assert.equal(older.u.status.state, 'none', 'older offer = up to date, nothing downloaded');
+  assert.deepEqual(older.calls.filter((c) => !c.includes('firestore')), []);
+
+  const dl = make();
+  const p = dl.u.check();
+  assert.equal(dl.u.status.state, 'checking');
+  await p;
+  assert.deepEqual([dl.u.status.state, dl.u.status.version], ['staged', '1.4.0']);
+  // a new run sees the downloaded update right away
+  const next = new Updater({ dir: dl.dir, currentVersion: '1.3.2', projectId: 'p', canInstall: true, fetchImpl: dl.u.fetchImpl, spawnImpl: () => {}, log: () => {} });
+  assert.deepEqual([next.status.state, next.status.version], ['staged', '1.4.0']);
+
+  const port = make({ canInstall: false });
+  await port.u.check();
+  assert.equal(port.u.status.state, 'portable');
+  assert.equal(port.u.status.releaseUrl, 'https://github.com/apex2060/ed22-22web-android/releases/tag/windows-1.4.0');
+
+  const bad = make({ body: Buffer.from('tampered') });
+  await bad.u.check();
+  assert.deepEqual([bad.u.status.state, bad.u.status.error], ['error', 'the download did not match its checksum, so it was thrown away']);
+  assert.deepEqual(fs.readdirSync(bad.dir).filter((f) => f.endsWith('.exe')), []);
+
+  const down = make({ doc: null });
+  await down.u.check();
+  assert.deepEqual([down.u.status.state, down.u.status.error], ['error', 'the server answered 404']);
+});
+
+test('Restart to update installs now (skips the 24-hour wait), same silent setup; declined keeps it downloaded', async () => {
+  const declined = fakeSpawn([(p) => p.emit('error', new Error('spawn UNKNOWN')), (p) => p.emit('exit', 1)]);
+  const m = make({ spawnImpl: declined });
+  await m.u.check();
+  assert.equal(await m.u.installStaged({ now: true }), false);
+  assert.deepEqual([m.u.status.state, m.u.status.version], ['staged', '1.4.0']);
+  assert.equal(await m.u.installStaged(), false, 'the automatic path still waits 24 hours');
+  // pressed again: asks again right away
+  const ok = fakeSpawn([() => {}]);
+  m.u.spawnImpl = ok;
+  assert.equal(await m.u.installStaged({ now: true }), true);
+  assert.deepEqual(ok.runs[0], [path.join(m.dir, '22Web-Setup-1.4.0.exe'), ['/S', '--updated', '--force-run']]);
+  assert.equal(m.u.status.state, 'installing');
+  // never installs the same or an older version, and portable copies never install
+  const same = make({ spawnImpl: fakeSpawn([]) });
+  await same.u.check();
+  const sameRun = new Updater({ dir: same.dir, currentVersion: '1.4.0', projectId: 'p', canInstall: true, fetchImpl: same.u.fetchImpl, spawnImpl: fakeSpawn([]), log: () => {} });
+  assert.equal(await sameRun.installStaged({ now: true }), false);
+  const port = make({ canInstall: false });
+  await port.u.check();
+  assert.equal(await port.u.installStaged({ now: true }), false);
 });

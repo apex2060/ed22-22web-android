@@ -3,7 +3,7 @@
  * 22Web — Ed22's moderated school browser (Chromium via Electron).
  */
 const {
-  app, BaseWindow, WebContentsView, ipcMain, session: electronSession, powerMonitor, safeStorage, net, protocol, Menu,
+  app, BaseWindow, WebContentsView, ipcMain, session: electronSession, powerMonitor, safeStorage, net, protocol, Menu, shell,
 } = require('electron');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -28,7 +28,7 @@ const F = require('./imagefilter');
 const { ImageGuard, Classifier } = require('./imageguard');
 const crypto = require('crypto');
 const { buildSiteContext, siteReply } = require('./sitecontext');
-const { Updater } = require('./updater');
+const { Updater, statusView, RELEASES_PAGE } = require('./updater');
 const { BookmarkStore, bookmarkCollection, pickImage, normalizeUrl, PAGE_IMAGE_JS } = require('./bookmarks');
 
 const UI_HEIGHT = 86;
@@ -969,6 +969,53 @@ ipcMain.handle('parent:setAccess', fromUi((type, value) => {
   session.access = { ...(session.access || {}), [type]: value };
   persist();
   log.append('access_set', { type, value, studentId: session.studentId });
+  return { ok: true };
+}));
+
+// Parent area › Settings › 22 Web version and updates (1.4.3). The updater exists only in the installed or portable
+// Windows build with autoUpdate on; elsewhere the panel just shows the version.
+function updateView() {
+  let v = statusView(updater ? updater.status : null);
+  if (!updater && config && config.autoUpdate === false) v = { ...v, text: 'Automatic updates are turned off on this computer (autoUpdate is false in 22web.json).' };
+  return { version: app.getVersion(), ...v };
+}
+
+ipcMain.handle('parent:update', fromUi(() => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  return updateView();
+}));
+
+// "Check for updates": the updater's own check (same checksum, never a downgrade). It runs in the background (a
+// download can take a while); the panel polls parent:update until it settles.
+ipcMain.handle('parent:checkUpdate', fromUi(() => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  if (updater) {
+    log.append('update_check_manual', {});
+    updater.check().catch(() => {});
+  }
+  return updateView();
+}));
+
+// "Restart to update": install the downloaded setup now, the same silent way as on quit (UAC as usual), then quit;
+// setup reopens 22Web when it finishes. If approval is declined, 22Web keeps running and the button stays.
+ipcMain.handle('parent:restartUpdate', fromUi(async () => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  if (!updater) return updateView();
+  const started = await updater.installStaged({ now: true }).catch(() => false);
+  if (started) {
+    updateQuitDone = true; // setup is already running: before-quit must not try again
+    setTimeout(() => app.quit(), 300);
+    return { ...updateView(), restarting: true };
+  }
+  return updateView();
+}));
+
+// Portable copies: open the release page in the parent's normal web browser (only this repo's releases).
+ipcMain.handle('parent:openRelease', fromUi((url) => {
+  if (!ready() || !unlocked('full')) return { error: 'locked' };
+  url = String(url || '');
+  if (!url.startsWith(RELEASES_PAGE + '/') || /[\s"'<>]/.test(url)) return { error: 'bad' };
+  shell.openExternal(url).catch(() => {});
   return { ok: true };
 }));
 
