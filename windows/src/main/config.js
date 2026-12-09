@@ -63,12 +63,13 @@ const DEFAULTS = Object.freeze({
   filterScanIntervalMs: 2500,
   filterEndpoint: 'https://us.ed22.org/project/mobile/cloud/filterCheck',
 
-  // Lock to Ed22 (on by default): the browser only opens https://us.ed22.org pages under lockAllowedPaths (and their subpaths,
-  // with any query string). Everything else shows the blocked page. /me is the parent's page and stays blocked for the child.
-  // Set false to turn the lock off on this computer. A child's appAccess['org~ed22~web22'].lockToEd22 === true turns it on for that child.
-  lockToEd22: true,
+  // Lock to Ed22 (off by default; a parent turns it on): it only limits ed22.org pages. On ed22.org and *.ed22.org the browser only opens
+  // https://us.ed22.org pages under lockAllowedPaths (and their subpaths, with any query string); other ed22 paths and hosts
+  // show the blocked page. Other sites ignore the lock and follow the normal rules. /me is the parent's page and stays blocked.
+  // Set true to turn the lock on for every child on this computer. A child's appAccess['org~ed22~web22'].lockToEd22 === true turns it on for that child.
+  lockToEd22: false,
   lockAllowedPaths: ['/browser', '/studio'],
-  // ed22.org pages (main frame) always get ?headless=1 (hides the site's own toolbar). Set false to stop adding it.
+  // ed22.org pages (main frame) always get ?headless=true, like Android (hides the site's own toolbar). Set false to stop adding it.
   ed22Headless: true,
 
   autoUpdate: true, // Windows installed copy: download new versions and install them when 22Web starts or quits
@@ -103,7 +104,7 @@ function loadConfig() {
   cfg.historyRetentionDays = Math.max(1, Number(cfg.historyRetentionDays) || DEFAULTS.historyRetentionDays);
   cfg.filterScanIntervalMs = Math.min(30000, Math.max(1000, Number(cfg.filterScanIntervalMs) || DEFAULTS.filterScanIntervalMs));
   cfg.homepage = HOME_URL;
-  cfg.lockToEd22 = cfg.lockToEd22 !== false && cfg.lockToEd22 !== 'false' && cfg.lockToEd22 !== 0;
+  cfg.lockToEd22 = cfg.lockToEd22 === true || cfg.lockToEd22 === 'true' || cfg.lockToEd22 === 1; // off unless a parent turns it on
   cfg.lockAllowedPaths = cleanLockPaths(cfg.lockAllowedPaths);
   cfg.ed22Headless = cfg.ed22Headless !== false && cfg.ed22Headless !== 'false' && cfg.ed22Headless !== 0;
   // The home page and the Ed22 sites must always load, whatever the block lists say.

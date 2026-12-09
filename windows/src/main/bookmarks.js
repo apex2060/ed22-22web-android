@@ -29,7 +29,7 @@ const MAX_ATTEMPTS = 8;
 
 /**
  * http(s) URL: lower-case host, no username, password, hash, or default port, and (ed22.org pages) no headless parameter,
- * because the browser adds ?headless=1 itself: the saved URL and the bookmark id stay what they were before it did.
+ * because the browser adds ?headless=true itself (older builds added ?headless=1; any value is stripped): the saved URL and the bookmark id stay what they were before it did.
  * '' when it isn't a page we can save.
  */
 function normalizeUrl(raw) {
