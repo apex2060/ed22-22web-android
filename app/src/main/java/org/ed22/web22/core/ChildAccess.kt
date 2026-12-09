@@ -30,4 +30,12 @@ object ChildAccess {
         val left = (tool["leftMs"] as? Number)?.toLong() ?: return null
         return if (left - ageMs <= 0) "time_limit" else null
     }
+
+    /** The line under "Time's Up" for a [timeUp] reason. */
+    fun timeUpText(reason: String?): String = when (reason) {
+        "time_window" -> "It's outside your screen-time hours."
+        "time_off" -> "22 Web is turned off for you right now."
+        "time_limit" -> "You've used all your 22 Web time for today."
+        else -> "You can't use 22 Web right now."
+    }
 }

@@ -16,6 +16,9 @@
     <string name="cover_title">This content was hidden</string>
     <string name="cover_body">22 Web found something on this page that isn\'t appropriate for school.</string>
     <string name="cover_back">Go back</string>
+    <string name="time_up_title">Time\'s Up</string>
+    <string name="time_up_hint">A parent can give more time. 22 Web opens again on its own.</string>
+    <string name="time_up_leave">Leave 22 Web</string>
     <string name="download_blocked">Download blocked: %1$s</string>
     <string name="download_started">Downloading %1$s</string>
     <string name="r_report_endpoint_t" formatted="false">Daily report endpoint</string>

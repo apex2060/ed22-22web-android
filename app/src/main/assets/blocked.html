@@ -35,12 +35,6 @@
       why.textContent = 'Only Ed22 Browser and Studio are open for you right now.';
       document.getElementById('hint').textContent = 'A parent can change this in Ed22.';
       document.getElementById('home').hidden = false;
-    } else if (r.indexOf('time_') === 0) {
-      document.title = "Time's up";
-      document.querySelector('h1').textContent = "Time's up";
-      why.textContent = ({ time_limit: "You've used all your screen time for today.", time_window: "It's outside your screen-time hours.", time_off: '22 Web is turned off for you right now.' }[r] || "You can't use 22 Web right now.") + ' Ed22 pages (Home) still work.';
-      document.getElementById('hint').textContent = 'A parent can give more time in Ed22.';
-      document.getElementById('home').hidden = false;
     }
   </script>
 </body>

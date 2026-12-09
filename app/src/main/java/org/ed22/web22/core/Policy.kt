@@ -18,7 +18,7 @@ data class PolicyConfig(
 data class Gate(
     /** The parent turned on lockToEd22 for this child: ed22.org pages are limited to [Policy.LOCK_HOST] [Policy.LOCK_PATHS]. */
     val lockEd22: Boolean = false,
-    /** Non-null = the child is out of time (reason "time_<why>"): everything but ed22.org waits, like Windows and the tablet. */
+    /** Non-null = the child is out of time (reason "time_<why>"): every page waits, ed22.org included. */
     val timeUp: String? = null,
 )
 
@@ -46,8 +46,8 @@ object Policy {
         if (isEd22Host(host) && isMePath(u.path)) return "parent_page"
         // lockToEd22 (off by default): ed22.org pages only on us.ed22.org under /browser or /studio. Other sites are not affected.
         if (gate.lockEd22 && isEd22Host(host) && !lockAllows(u)) return "locked_to_ed22"
-        // Out of time: everything but ed22.org (Home included) waits.
-        if (gate.timeUp != null && !isEd22Host(host)) return gate.timeUp
+        // Out of time: nothing opens, ed22.org and Home included (MainActivity shows the full-screen Time's Up).
+        if (gate.timeUp != null) return gate.timeUp
         if (cfg.alwaysAllowHosts.any { matchesHost(host, it) }) return null
         if (cfg.allowlistOnly && cfg.allowedHosts.none { matchesHost(host, it) }) return "not_on_allowlist"
         if (cfg.blockedHosts.any { matchesHost(host, it) }) return "blocked_host"

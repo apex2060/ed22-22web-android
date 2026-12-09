@@ -55,6 +55,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var address: EditText
     private lateinit var progress: ProgressBar
     private lateinit var cover: View
+    private lateinit var timeUp: View
+    /** The page the child was on when time ran out; opened again when time comes back. */
+    private var resumeUrl: String? = null
     private lateinit var tracker: Tracker
     private var guard: ImageGuard? = null
 
@@ -76,7 +79,8 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             tracker.tick()
             checkGate()
-            if (++ticks % 12 == 0) refreshChild() // every minute: who is using the tablet (kiosk)
+            // every minute: who is using the tablet (kiosk); every 30 s while time is up, so new time opens 22 Web again soon
+            if (++ticks % 12 == 0 || (timeUp.visibility == View.VISIBLE && ticks % 6 == 0)) refreshChild()
             handler.postDelayed(this, 5_000)
         }
     }
@@ -105,6 +109,8 @@ class MainActivity : AppCompatActivity() {
         address = findViewById(R.id.address)
         progress = findViewById(R.id.progress)
         cover = findViewById(R.id.cover)
+        timeUp = findViewById(R.id.timeUp)
+        findViewById<Button>(R.id.timeUpLeave).setOnClickListener { moveTaskToBack(true) } // back to Little Explorer
 
         findViewById<ImageButton>(R.id.reload).setOnClickListener { web.reload(); blurAddress() }
         findViewById<ImageButton>(R.id.home).setOnClickListener { load(app.config.homepage) }
@@ -157,7 +163,8 @@ class MainActivity : AppCompatActivity() {
         web.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_DOWN && address.hasFocus()) blurAddress(); false }
 
         onBackPressedDispatcher.addCallback(this) {
-            if (address.hasFocus()) blurAddress()
+            if (timeUp.visibility == View.VISIBLE) moveTaskToBack(true)
+            else if (address.hasFocus()) blurAddress()
             else if (cover.visibility == View.VISIBLE) { guard?.hideCover(); if (web.canGoBack()) web.goBack() }
             else if (web.canGoBack()) web.goBack()
             else moveTaskToBack(true)
@@ -341,6 +348,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onBlocked(url: String, reason: String) {
+        if (reason.startsWith("time_")) { showTimeUp(url, reason); return }
         app.log.append("blocked", mapOf("url" to Policy.sanitizeForLog(url, app.config.logFullUrl), "host" to Policy.hostOf(url), "reason" to reason, "studentId" to app.studentId))
         web.loadUrl("${Policy.ASSET_PREFIX}blocked.html?u=${URLEncoder.encode(url, "UTF-8")}&r=${URLEncoder.encode(reason, "UTF-8")}")
     }
@@ -379,17 +387,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Every tick: a page that is open when the ed22 lock turns on or the child runs out of time is blocked now (not at the next link);
-     * when time comes back, the "time's up" page returns to the page it replaced.
+     * Every tick (and on resume): out of time = the full-screen Time's Up; time back = the page the child was on. A page that is open when
+     * the ed22 lock turns on is blocked now (not at the next link).
      */
     private fun checkGate() {
+        val gate = app.gate()
+        gate.timeUp?.let { showTimeUp(currentUrl, it); return }
+        hideTimeUp()
         val url = currentUrl
-        if (url.startsWith("http")) {
-            Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { onBlocked(url, it) }
-        } else if (url.startsWith("${Policy.ASSET_PREFIX}blocked.html") && app.gate().timeUp == null) {
-            val q = Uri.parse(url)
-            if (q.getQueryParameter("r")?.startsWith("time_") == true) q.getQueryParameter("u")?.let { load(it) }
-        }
+        if (url.startsWith("http")) Policy.blockReason(url, app.config.policy, app.categorizer, gate)?.let { onBlocked(url, it) }
+    }
+
+    /** Covers the whole app and unloads the page (stops video and sound). The toolbar, menu and bookmarks can't be reached. */
+    private fun showTimeUp(url: String, reason: String) {
+        findViewById<android.widget.TextView>(R.id.timeUpBody).text = org.ed22.web22.core.ChildAccess.timeUpText(reason)
+        if (timeUp.visibility == View.VISIBLE) return
+        app.log.append("time_up", mapOf("studentId" to app.studentId, "why" to reason))
+        resumeUrl = listOf(url, web.url.orEmpty()).firstOrNull { it.startsWith("http") } ?: resumeUrl
+        blurAddress()
+        guard?.hideCover()
+        timeUp.visibility = View.VISIBLE
+        timeUp.requestFocus()
+        web.stopLoading()
+        web.loadUrl("about:blank")
+    }
+
+    private fun hideTimeUp() {
+        if (timeUp.visibility != View.VISIBLE) return
+        timeUp.visibility = View.GONE
+        app.log.append("time_open", mapOf("studentId" to app.studentId))
+        val back = resumeUrl ?: app.config.homepage
+        resumeUrl = null
+        // Step back over about:blank when it leads to that page (keeps Back history), else open it.
+        val list = web.copyBackForwardList()
+        val prev = if (list.currentIndex > 0) list.getItemAtIndex(list.currentIndex - 1)?.url else null
+        if (web.url == "about:blank" && prev == back) web.goBack() else load(back)
     }
 
     private fun refreshChild() {
@@ -473,6 +505,7 @@ class MainActivity : AppCompatActivity() {
         }
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, 5_000)
+        checkGate()
         guard?.start()
         web.onResume()
     }

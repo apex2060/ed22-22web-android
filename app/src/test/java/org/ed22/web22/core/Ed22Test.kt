@@ -42,12 +42,24 @@ class Ed22Test {
         assertEquals("not_on_allowlist", Policy.blockReason("https://www.google.com/", PolicyConfig(allowlistOnly = true), null, lock))
     }
 
-    @Test fun timeUpBlocksOutsideSitesOnly() {
+    @Test fun timeUpBlocksEverythingIncludingEd22() {
         val up = Gate(timeUp = "time_limit"); val cfg = PolicyConfig()
         assertEquals("time_limit", Policy.blockReason("https://www.google.com/", cfg, null, up))
-        assertNull(Policy.blockReason("https://us.ed22.org/browser", cfg, null, up))
-        assertEquals("parent_page", Policy.blockReason("https://us.ed22.org/me", cfg, null, up))
+        assertEquals("time_limit", Policy.blockReason("https://us.ed22.org/browser", cfg, null, up))       // Home too
+        assertEquals("time_limit", Policy.blockReason("https://us.ed22.org/browser?headless=true", cfg, null, up))
+        assertEquals("time_window", Policy.blockReason("https://www.ed22.org/", cfg, null, Gate(timeUp = "time_window")))
+        assertEquals("parent_page", Policy.blockReason("https://us.ed22.org/me", cfg, null, up))           // /me unchanged
+        assertEquals("locked_to_ed22", Policy.blockReason("https://us.ed22.org/library", cfg, null, Gate(lockEd22 = true, timeUp = "time_limit")))
+        assertNull(Policy.blockReason("about:blank", cfg, null, up))                                     // what the app shows behind Time's Up
+        assertNull(Policy.blockReason("https://us.ed22.org/browser", cfg, null, Gate()))                 // time back: opens again
         assertNull(Policy.blockReason("https://www.google.com/", cfg, null, Gate()))
+    }
+
+    @Test fun timeUpText() {
+        assertEquals("You've used all your 22 Web time for today.", ChildAccess.timeUpText("time_limit"))
+        assertEquals("It's outside your screen-time hours.", ChildAccess.timeUpText("time_window"))
+        assertEquals("22 Web is turned off for you right now.", ChildAccess.timeUpText("time_off"))
+        assertEquals("You can't use 22 Web right now.", ChildAccess.timeUpText("time_app_rules"))
     }
 
     @Test fun lockReadFromStudentDoc() {
