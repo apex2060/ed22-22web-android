@@ -43,6 +43,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.net.URLEncoder
+import org.ed22.web22.core.Bookmarks
 import org.ed22.web22.core.Json
 import org.ed22.web22.core.Policy
 import org.ed22.web22.core.SiteContext
@@ -72,6 +73,8 @@ class MainActivity : AppCompatActivity() {
     private var siteCtx: Map<String, Any?>? = null
     private var siteJson: String? = null
     private val siteRefresh = Runnable { refreshSite() }
+    /** Apple touch icon URL for the current page, used when it has no og:image. */
+    private var touchIcon = ""
 
     private var ticks = 0
     private val ticker = object : Runnable {
@@ -202,6 +205,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                touchIcon = ""
                 if (url == null) return
                 Policy.blockReason(url, app.config.policy, app.categorizer)?.let { view.stopLoading(); onBlocked(url, it); return }
                 currentUrl = url
@@ -235,6 +239,9 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onPermissionRequest(request: PermissionRequest) = request.deny()
             override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) = callback.invoke(origin, false, false)
+            override fun onReceivedTouchIconUrl(view: WebView, url: String, precomposed: Boolean) {
+                if (url.startsWith("https://") || url.startsWith("http://")) touchIcon = url
+            }
             override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = cb
@@ -262,16 +269,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Top-right overflow menu: Back / Forward, disabled when the page can't go that way. */
+    /** Top-right overflow menu: Back / Forward, and bookmarks for the current page. */
     private fun showNavMenu(anchor: View) {
         val menu = PopupMenu(this, anchor)
         menu.menu.add(0, 1, 0, R.string.back).isEnabled = web.canGoBack()
         menu.menu.add(0, 2, 1, R.string.forward).isEnabled = web.canGoForward()
+        val page = web.url ?: ""
+        val uid = app.parentUid.ifEmpty { app.bookmarks.anyUid() }
+        val canSave = Bookmarks.normalizeUrl(page).isNotEmpty()
+        val saved = canSave && app.bookmarks.has(uid, page)
+        menu.menu.add(0, 3, 2, if (saved) R.string.bookmark_remove else R.string.bookmark_add).isEnabled = canSave
+        val sub = menu.menu.addSubMenu(0, 4, 3, R.string.bookmarks)
+        val items = app.bookmarks.menuItems(uid)
+        if (items.isEmpty()) sub.add(1, 5, 0, R.string.bookmarks_empty).isEnabled = false
+        else items.forEachIndexed { i, b ->
+            val title = (b["title"] as? String).orEmpty()
+            val url = b["url"] as? String ?: ""
+            sub.add(1, 100 + i, i, title.ifBlank { url }.replace('\n', ' ').take(80))
+        }
         menu.setOnMenuItemClickListener {
-            when (it.itemId) { 1 -> if (web.canGoBack()) web.goBack(); 2 -> if (web.canGoForward()) web.goForward() }
+            when (it.itemId) {
+                1 -> if (web.canGoBack()) web.goBack()
+                2 -> if (web.canGoForward()) web.goForward()
+                3 -> toggleBookmark()
+                in 100..199 -> (items.getOrNull(it.itemId - 100)?.get("url") as? String)?.let { u -> load(u) }
+            }
             true
         }
         menu.show()
+    }
+
+    /** Saves the current http(s) page, or removes it when it is already bookmarked. */
+    private fun toggleBookmark() {
+        val page = web.url ?: return
+        if (Bookmarks.normalizeUrl(page).isEmpty()) return
+        val uidHint = app.parentUid.ifEmpty { app.bookmarks.anyUid() }
+        if (app.bookmarks.has(uidHint, page)) {
+            io.execute {
+                val uid = app.ensureParentUid().ifEmpty { uidHint }
+                if (uid.isNotEmpty()) app.bookmarks.remove(uid, page)
+                try { app.bookmarks.flush() } catch (e: Exception) { }
+                refreshSite()
+            }
+            return
+        }
+        val title = web.title.orEmpty()
+        val platform = touchIcon
+        web.evaluateJavascript(Bookmarks.PAGE_IMAGE_JS) { raw ->
+            val img = Bookmarks.imageFromJs(raw, platform)
+            io.execute {
+                val uid = app.ensureParentUid()
+                if (uid.isNotEmpty()) app.bookmarks.add(uid, app.studentId, page, title, img)
+                try { app.bookmarks.flush() } catch (e: Exception) { }
+                refreshSite()
+            }
+        }
     }
 
     private fun blurAddress() {
@@ -414,6 +466,10 @@ class MainActivity : AppCompatActivity() {
         app.refreshConfig()
         foreground = true
         refreshChild()
+        io.execute {
+            try { app.bookmarks.flush() } catch (e: Exception) { }
+            refreshSite()
+        }
         lastTouch = SystemClock.elapsedRealtime()
         tracker.resetClock()
         handler.removeCallbacks(ticker)

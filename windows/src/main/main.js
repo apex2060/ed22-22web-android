@@ -27,6 +27,7 @@ const F = require('./imagefilter');
 const { ImageGuard, Classifier } = require('./imageguard');
 const crypto = require('crypto');
 const { buildSiteContext, siteReply } = require('./sitecontext');
+const { BookmarkStore, pickImage, normalizeUrl, PAGE_IMAGE_JS } = require('./bookmarks');
 
 const UI_HEIGHT = 86;
 const PARTITION = 'persist:22web';
@@ -43,7 +44,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 let config, configSource, log, categorizer, tracker, reporter, keyProtection;
-let client, sessions, history, historySync;
+let client, sessions, history, historySync, bookmarkStore;
 // Sign-in state. Nothing but the gate is shown until step === 'ready' (code accepted AND a child chosen).
 //   session = { uid, refreshToken, studentId, studentName, pin, lock }   tokens = { idToken, expiresAt }
 let session = null;
@@ -255,6 +256,69 @@ function activeWc() {
   return t ? t.view.webContents : null;
 }
 
+/** Top-right overflow menu: bookmark the current page, or open one that was saved. */
+function showNavMenu() {
+  if (!win || !ready() || !bookmarkStore) return;
+  const tab = tabs.get(activeTabId);
+  const wc = tab && tab.view.webContents;
+  const url = wc && !wc.isDestroyed() ? wc.getURL() : '';
+  const uid = session && session.uid;
+  const saved = !!(uid && bookmarkStore.has(uid, url));
+  const items = uid ? bookmarkStore.menuList(uid) : [];
+  const template = [
+    {
+      label: saved ? 'Remove bookmark' : 'Bookmark this site',
+      enabled: !!(uid && normalizeUrl(url)),
+      click: () => { toggleBookmark().catch(() => {}); },
+    },
+    { type: 'separator' },
+    {
+      label: 'Bookmarks',
+      submenu: items.length
+        ? items.map((b) => ({
+          label: (b.title || b.url).replace(/[\r\n]+/g, ' ').slice(0, 80).replace(/&/g, '&&'),
+          click: () => openBookmark(b.url),
+        }))
+        : [{ label: 'No bookmarks', enabled: false }],
+    },
+  ];
+  Menu.buildFromTemplate(template).popup({ window: win });
+}
+
+function openBookmark(url) {
+  if (!ready() || !normalizeUrl(url)) return;
+  const wc = activeWc();
+  if (wc && !wc.isDestroyed()) wc.loadURL(url);
+  else createTab(url);
+}
+
+async function toggleBookmark() {
+  if (!bookmarkStore || !ready() || !session || !session.uid) return;
+  const tab = tabs.get(activeTabId);
+  const wc = tab && tab.view.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  const url = wc.getURL();
+  if (!normalizeUrl(url)) return;
+  if (bookmarkStore.has(session.uid, url)) bookmarkStore.remove(session.uid, url);
+  else {
+    let found = null;
+    try { found = await wc.executeJavaScript(PAGE_IMAGE_JS, true); } catch { found = null; }
+    const img = pickImage({
+      og: found && found.og,
+      icon: found && found.icon,
+      platform: tab.favicon,
+    });
+    bookmarkStore.add({
+      uid: session.uid,
+      studentId: session.studentId,
+      url,
+      title: wc.getTitle() || '',
+      img,
+    });
+  }
+  bookmarkStore.flush().catch(() => {});
+}
+
 function normalizeInput(input) {
   const s = String(input || '').trim();
   if (!s) return HOME_URL;
@@ -378,6 +442,7 @@ ipcMain.on('nav:forward', fromUi(() => activeWc()?.navigationHistory.goForward()
 ipcMain.on('nav:reload', fromUi(() => activeWc()?.reload()));
 ipcMain.on('nav:stop', fromUi(() => activeWc()?.stop()));
 ipcMain.on('nav:home', fromUi(() => activeWc()?.loadURL(HOME_URL))); // Home is always https://us.ed22.org/browser
+ipcMain.on('nav:menu', fromUi(() => showNavMenu()));
 ipcMain.on('ui:panel', fromUi((open) => ready() && setPanel(open)));
 // The picture-filter cover's Back button: leave the page.
 ipcMain.on('cover:back', fromUi(() => {
@@ -475,7 +540,9 @@ function siteContext() {
   } catch { used = null; }
   let historyRows = [];
   try { historyRows = history ? history.query({ studentId: sid, limit: 60 }) : []; } catch { historyRows = []; }
-  return buildSiteContext({ session, version: app.getVersion(), historyRows, settings: t ? t.settings : null, state: timeNow, usedMinutes: used, bookmarks: [] });
+  let marks = [];
+  try { marks = bookmarkStore && session.uid ? bookmarkStore.publicList(session.uid) : []; } catch { marks = []; }
+  return buildSiteContext({ session, version: app.getVersion(), historyRows, settings: t ? t.settings : null, state: timeNow, usedMinutes: used, bookmarks: marks });
 }
 
 // Sync answer to the tab preload: the context only for the main frame of one of our tabs on an ed22.org page.
@@ -619,6 +686,7 @@ async function enterBrowser() {
     historySync.enqueue(session.studentId);
     historySync.flush().catch(() => {});
   }
+  if (bookmarkStore) bookmarkStore.flush().catch(() => {});
 }
 
 ipcMain.handle('gate:get', fromUi(() => publicGate()));
@@ -978,6 +1046,15 @@ app.whenReady().then(() => {
     queueFile: path.join(app.getPath('userData'), 'ed22-web-sync-queue.json'),
   });
   historySync.start();
+  bookmarkStore = new BookmarkStore({
+    file: path.join(app.getPath('userData'), 'ed22-bookmarks.json'),
+    getToken: () => idToken(),
+    getUid: () => (session && session.uid) || '',
+    put: (token, docPath, data) => client.upsertDoc(token, docPath, data),
+    del: (token, docPath) => client.deleteDoc(token, docPath),
+    list: (token, uid) => client.listCollection(token, `profile/${uid}/bookmarks`),
+  });
+  bookmarkStore.start();
   log.append('app_start', { version: app.getVersion(), chromium: process.versions.chrome, configSource, keyProtection });
 
   const ses = electronSession.fromPartition(PARTITION);
@@ -1073,6 +1150,10 @@ app.on('before-quit', () => {
     historySync.stop();
     if (session && session.studentId) historySync.enqueue(session.studentId);
     historySync.flush().catch(() => {});
+  }
+  if (bookmarkStore) {
+    bookmarkStore.stop();
+    bookmarkStore.flush().catch(() => {});
   }
   log.append('app_stop', {});
 });

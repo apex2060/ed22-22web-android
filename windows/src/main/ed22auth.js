@@ -233,6 +233,50 @@ class Ed22Client {
     return { ok: false, status: res.status, denied, reason: denied ? 'PERMISSION_DENIED' : 'http_' + res.status };
   }
 
+  /** Delete a document. 404 counts as done (already gone). Never logs the token. */
+  async deleteDoc(idToken, docPath) {
+    const segs = String(docPath).split('/').filter(Boolean).map(encodeURIComponent).join('/');
+    const { res, body } = await this._json(`${this._docs()}/${segs}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (res.ok || res.status === 404) return { ok: true, status: res.status };
+    const st = (body && body.error && (body.error.status || body.error.code)) || res.status;
+    const denied = res.status === 401 || res.status === 403 || st === 'PERMISSION_DENIED' || st === 403;
+    return { ok: false, status: res.status, denied, reason: denied ? 'PERMISSION_DENIED' : 'http_' + res.status };
+  }
+
+  /**
+   * List a collection (plain documents, id from the resource name). 404 is an empty collection.
+   * Follows at most 5 pages. Never logs the token.
+   * @returns {{ok:boolean, status:number, denied?:boolean, docs:object[]}}
+   */
+  async listCollection(idToken, collectionPath) {
+    const segs = String(collectionPath).split('/').filter(Boolean).map(encodeURIComponent).join('/');
+    const docs = [];
+    let pageToken = '';
+    let status = 200;
+    for (let page = 0; page < 5; page++) {
+      const q = new URLSearchParams({ pageSize: '100' });
+      if (pageToken) q.set('pageToken', pageToken);
+      const { res, body } = await this._json(`${this._docs()}/${segs}?${q}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      status = res.status;
+      const err = body && body.error;
+      const errStatus = err && (err.status || err.code);
+      if (res.status === 404) return { ok: true, status: 404, docs };
+      if (res.status === 401 || res.status === 403 || errStatus === 'PERMISSION_DENIED' || errStatus === 403) {
+        return { ok: false, status: res.status, denied: true, docs: [] };
+      }
+      if (!res.ok || !body) return { ok: false, status: res.status, denied: false, docs: [] };
+      for (const d of body.documents || []) docs.push(fsDoc(d));
+      pageToken = body.nextPageToken || '';
+      if (!pageToken) break;
+    }
+    return { ok: true, status, docs };
+  }
+
   /** profile/<uid>.pin as stored (a number, or null when none is set). Never logs the PIN value. */
   async getProfilePin(idToken, uid) {
     uid = uidFromIdToken(idToken) || uid;

@@ -47,15 +47,18 @@ object SiteContext {
         )
     }
 
-    /** The whole object, or null when no child is using the tablet. */
-    fun build(uid: String, studentId: String, childName: String, tool: Map<String, Any?>?, version: String, history: List<Map<String, Any?>>): Map<String, Any?>? {
+    /** The whole object, or null when no child is using the tablet. [bookmarks] are this parent's saved pages. */
+    fun build(uid: String, studentId: String, childName: String, tool: Map<String, Any?>?, version: String, history: List<Map<String, Any?>>, bookmarks: List<Map<String, Any?>> = emptyList()): Map<String, Any?>? {
         if (studentId.isEmpty()) return null
         return linkedMapOf(
             "v" to 1,
             "profile" to linkedMapOf("uid" to uid.take(128), "displayName" to ""),
             "child" to linkedMapOf("id" to studentId.take(64), "name" to childName.take(100)),
             "tool" to tool,
-            "browser" to linkedMapOf("version" to version.take(40), "platform" to "android", "history" to history, "bookmarks" to emptyList<Any?>()),
+            "browser" to linkedMapOf(
+                "version" to version.take(40), "platform" to "android", "history" to history,
+                "bookmarks" to Bookmarks.publicView(bookmarks),
+            ),
         )
     }
 

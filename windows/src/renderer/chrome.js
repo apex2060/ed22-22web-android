@@ -74,6 +74,7 @@ $('newtab').onclick = () => api.newTab();
 $('back').onclick = () => api.back();
 $('forward').onclick = () => api.forward();
 $('home').onclick = () => api.home();
+$('menu').onclick = () => api.openMenu();
 $('reload').onclick = () => {
   const active = state.tabs.find((t) => t.id === state.activeTabId);
   active && active.loading ? api.stop() : api.reload();

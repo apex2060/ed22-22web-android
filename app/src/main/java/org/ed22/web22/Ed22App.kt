@@ -30,6 +30,13 @@ class Ed22App : Application() {
         private set
     lateinit var historySync: org.ed22.web22.core.HistorySync
         private set
+    lateinit var bookmarks: org.ed22.web22.core.BookmarkStore
+        private set
+    /** Parent uid from the kiosk site token, once we have seen it. */
+    @Volatile var parentUid: String = ""
+        private set
+    private data class BookmarkJwt(val token: String, val uid: String, val exp: Long)
+    @Volatile private var bookmarkJwt: BookmarkJwt? = null
     /** Per log chain random id (see ReportConfig.installId); lives in the log folder so it is renewed with it. */
     lateinit var installId: String
         private set
@@ -64,6 +71,14 @@ class Ed22App : Application() {
             log = log, stateFile = File(noBackupFilesDir, "ed22-history-sync.json"),
             send = { sid, date, doc -> KioskLink.putDay(this, sid, date, doc) },
             available = { KioskLink.refresh(this).signedIn }, deviceId = deviceId,
+        )
+        bookmarks = org.ed22.web22.core.BookmarkStore(
+            file = File(noBackupFilesDir, "ed22-bookmarks.json"),
+            token = { bookmarkToken() },
+            put = { t, path, doc -> BookmarkClient.put(t, path, doc) },
+            delete = { t, path -> BookmarkClient.delete(t, path) },
+            list = { t, uid -> BookmarkClient.list(t, uid) },
+            uid = { ensureParentUid() },
         )
         buildReporter()
         scheduleReports()
@@ -120,6 +135,7 @@ class Ed22App : Application() {
         val name = (child?.get("studentId") as? String)?.takeIf { it == sid }?.let { child["name"] as? String }.orEmpty()
         val tool = org.ed22.web22.core.SiteContext.tool(KioskLink.request(this, "getToolInstance", mapOf("studentId" to sid)))
         val uid = try { KioskLink.siteToken(this)?.second } catch (e: Exception) { null }.orEmpty()
+        if (uid.isNotEmpty()) parentUid = uid
         return SiteInfo(sid, name, tool, uid, System.currentTimeMillis()).also { siteInfo = it }
     }
 
@@ -134,7 +150,30 @@ class Ed22App : Application() {
             if (entries.count { it.data["studentId"] == info.sid } >= org.ed22.web22.core.SiteContext.HISTORY_MAX) break
         }
         return org.ed22.web22.core.SiteContext.build(info.uid, info.sid, info.name, info.tool, BuildConfig.VERSION_NAME,
-            org.ed22.web22.core.SiteContext.history(entries, info.sid))
+            org.ed22.web22.core.SiteContext.history(entries, info.sid),
+            bookmarks.publicList(info.uid.ifEmpty { parentUid }))
+    }
+
+    /** Parent uid from the kiosk, remembered so bookmarks can be shown before the next site-token call. */
+    fun ensureParentUid(): String {
+        if (parentUid.isNotEmpty()) return parentUid
+        val u = try { KioskLink.siteToken(this)?.second } catch (e: Exception) { null }.orEmpty()
+        if (u.isNotEmpty()) parentUid = u
+        return parentUid
+    }
+
+    /**
+     * ID token for profile/{uid}/bookmarks. Exchanges the kiosk's explorerAuth custom token.
+     * Null when the kiosk has no token (offline queue keeps the local copy). Never logged.
+     */
+    private fun bookmarkToken(): String? {
+        val now = System.currentTimeMillis()
+        val site = try { KioskLink.siteToken(this) } catch (e: Exception) { null } ?: return null
+        if (site.second.isNotEmpty()) parentUid = site.second
+        bookmarkJwt?.let { if (it.uid == site.second && it.exp > now + 60_000) return it.token }
+        val exchanged = try { BookmarkClient.exchange(site.first) } catch (e: Exception) { null } ?: return null
+        bookmarkJwt = BookmarkJwt(exchanged.first, site.second, now + exchanged.second)
+        return exchanged.first
     }
 
     /** Re-reads managed configuration (policy changes apply without a restart). */

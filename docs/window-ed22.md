@@ -26,16 +26,39 @@ window.ed22 = {                       // deep-frozen, read-only (cannot be chang
     history: [{ url: string, title: string, at: number }],   // this child's last 20 pages on this device, newest first;
                                       // http(s) only, no query string, hash or credentials; blocked pages left out;
                                       // title '' on Android (it doesn't keep titles); at = epoch ms
-    bookmarks: [],                    // 22 Web has no bookmarks yet: always []
+    bookmarks: [{ url: string, title: string, img: string }],
+                                      // this parent's saved pages, newest first, up to 100;
+                                      // http(s) page URL (lower-case host; username, password and hash left out; query kept);
+                                      // img is an http(s) image URL, or '' when the page has none
   },
 };
 ```
+
+## Bookmarks
+
+The toolbar menu item **Bookmark this site** saves the current http(s) page. The same item says **Remove bookmark** when that page is already saved. **Bookmarks** in the same menu opens a saved page (up to 20).
+
+Each saved page is one document on the signed-in parent's profile:
+
+`profile/{profile.uid}/bookmarks/{id}`
+
+`id` is the hex SHA-256 of the normalized page URL, so saving the same page again does not create a second document. Fields:
+
+| field | |
+|---|---|
+| `url` | normalized page URL |
+| `title` | the page title (`''` when unknown) |
+| `img` | image URL, not image bytes. The page's `og:image` when it has one, otherwise the browser's favicon URL, otherwise the page's icon URL. `''` when none of those is http(s) |
+| `createdAt` | Firestore timestamp |
+| `studentId` | the child who saved it, so a later reader can filter per child |
+
+`window.ed22.browser.bookmarks` is `{url, title, img}` for every bookmark on that profile, newest first. `studentId` stays on the Firestore document. A copy is kept on the device and shown while offline; the Firestore write is retried later. Firestore rules for this path are not in this repository.
 
 ## When it is set
 - Before the page's own scripts run: Windows via the tab preload + `contextBridge`; Android via a document-start script
   (`WebViewCompat.addDocumentStartJavaScript`, origins `https://ed22.org` and `https://*.ed22.org`). Old Android WebViews without
   that feature get it as soon as the page starts loading instead, so pages should also listen for the event.
-- It is a snapshot taken when the page loads (history as of that moment).
+- It is a snapshot taken when the page loads (history and bookmarks as of that moment).
 - No child chosen / the tablet in parent mode = `window.ed22` is not defined.
 
 ## Event
