@@ -109,20 +109,17 @@ class CoreTest {
         assertFalse(Policy.downloadBlocked("worksheet.pdf", PolicyConfig()))
     }
 
-    @Test fun trackerCountsEngagedTime() {
+    @Test fun trackerCountsAllOpenTimeWithAChild() {
         var now = System.currentTimeMillis()
         val dir = tmp(); val log = SecureLog(dir, key, now = { now })
-        var active = Tracker.Active("www.khanacademy.org", true, 0.0, false)
+        var active: Tracker.Active? = Tracker.Active("www.youtube.com")
         val tr = Tracker(log, Categorizer(), { active }, now = { now })
-        repeat(12) { now += 5000; tr.tick() }                                   // 60 s engaged
-        active = active.copy(idleSec = 300.0); repeat(12) { now += 5000; tr.tick() } // idle
-        active = Tracker.Active("www.youtube.com", true, 300.0, true); repeat(6) { now += 5000; tr.tick() } // audio
-        active = active.copy(foreground = false); repeat(6) { now += 5000; tr.tick() } // backgrounded
+        repeat(12) { now += 5000; tr.tick() }   // 60 s, however idle, in the background or with media playing
+        active = null; repeat(12) { now += 5000; tr.tick() } // no child chosen: nothing counts
+        now += 600_000; tr.tick()               // a stalled app (sleep) is capped at three ticks
         tr.flush()
         val time = mutableListOf<SecureLog.Entry>(); log.scan { e, _ -> if (e.type == "time") time += e }
-        fun sum(h: String) = time.filter { it.data["host"] == h }.sumOf { it.data["seconds"].asNum() }
-        assertEquals(60.0, sum("www.khanacademy.org"), 0.01)
-        assertEquals(30.0, sum("www.youtube.com"), 0.01)
+        assertEquals(60.0, time.filter { it.data["host"] == "www.youtube.com" }.sumOf { it.data["seconds"].asNum() }, 0.01)
     }
 
     @Test fun reporterSendsOnceWithIntegrity() {

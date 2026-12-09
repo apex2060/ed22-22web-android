@@ -4,14 +4,12 @@ import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.Bitmap
-import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -62,9 +60,6 @@ class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val audio by lazy { getSystemService(AudioManager::class.java) }
-    @Volatile private var lastTouch = SystemClock.elapsedRealtime()
-    @Volatile private var foreground = false
     @Volatile private var currentUrl = ""
     private var lastLogged: String? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -80,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             tracker.tick()
+            checkGate()
             if (++ticks % 12 == 0) refreshChild() // every minute: who is using the tablet (kiosk)
             handler.postDelayed(this, 5_000)
         }
@@ -138,12 +134,11 @@ class MainActivity : AppCompatActivity() {
         configureWebView()
 
         tracker = Tracker(
-            log = app.log, categorizer = app.categorizer, idleThresholdSec = app.config.idleThresholdSec,
+            log = app.log, categorizer = app.categorizer,
             extra = { mapOf("studentId" to app.studentId) },
             getActive = {
                 val url = currentUrl
-                if (!url.startsWith("http")) null
-                else Tracker.Active(Policy.hostOf(url), foreground, (SystemClock.elapsedRealtime() - lastTouch) / 1000.0, audio.isMusicActive)
+                if (!url.startsWith("http") || app.studentId.isEmpty()) null else Tracker.Active(Policy.hostOf(url))
             },
         )
 
@@ -195,7 +190,7 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val url = request.url.toString()
-                Policy.blockReason(url, app.config.policy, app.categorizer)?.let { onBlocked(url, it); return true }
+                Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { onBlocked(url, it); return true }
                 if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { view.loadUrl(it); return true }
                 if (app.config.ed22Headless && request.method == "GET") Policy.withHeadless(url).takeIf { it != url }?.let { view.loadUrl(it); return true }
                 if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url) && request.method == "GET" && !request.isRedirect) {
@@ -207,7 +202,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 touchIcon = ""
                 if (url == null) return
-                Policy.blockReason(url, app.config.policy, app.categorizer)?.let { view.stopLoading(); onBlocked(url, it); return }
+                Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { view.stopLoading(); onBlocked(url, it); return }
                 currentUrl = url
                 guard?.onNavigation()
                 updateAddress(url)
@@ -338,7 +333,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun load(target: String) {
         var url = target
-        Policy.blockReason(url, app.config.policy, app.categorizer)?.let { onBlocked(url, it); return }
+        Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { onBlocked(url, it); return }
         if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { url = it }
         if (app.config.ed22Headless) url = Policy.withHeadless(url)
         if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url)) web.loadUrl(url, mapOf("YouTube-Restrict" to app.config.youtubeRestrict))
@@ -380,6 +375,20 @@ class MainActivity : AppCompatActivity() {
                 if(c)a.signOut().then(s).catch(function(){});else s();return true}
                 if(go())return;var t=setInterval(function(){if(go())clearInterval(t)},80);setTimeout(function(){clearInterval(t)},20000)})();"""
             runOnUiThread { if (!isFinishing && ::web.isInitialized && Policy.isEd22Page(web.url ?: "")) web.evaluateJavascript(js, null) }
+        }
+    }
+
+    /**
+     * Every tick: a page that is open when the ed22 lock turns on or the child runs out of time is blocked now (not at the next link);
+     * when time comes back, the "time's up" page returns to the page it replaced.
+     */
+    private fun checkGate() {
+        val url = currentUrl
+        if (url.startsWith("http")) {
+            Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { onBlocked(url, it) }
+        } else if (url.startsWith("${Policy.ASSET_PREFIX}blocked.html") && app.gate().timeUp == null) {
+            val q = Uri.parse(url)
+            if (q.getQueryParameter("r")?.startsWith("time_") == true) q.getQueryParameter("u")?.let { load(it) }
         }
     }
 
@@ -449,16 +458,6 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- lifecycle ----------------
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        lastTouch = SystemClock.elapsedRealtime()
-        return super.dispatchTouchEvent(ev)
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        lastTouch = SystemClock.elapsedRealtime()
-        return super.dispatchKeyEvent(event)
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.data?.toString()?.let { load(it) }
@@ -467,14 +466,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         app.refreshConfig()
-        foreground = true
         refreshChild()
         io.execute {
             try { app.bookmarks.flush() } catch (e: Exception) { }
             refreshSite()
         }
-        lastTouch = SystemClock.elapsedRealtime()
-        tracker.resetClock()
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, 5_000)
         guard?.start()
@@ -482,9 +478,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        // The ticker keeps running in the background: open time counts (Tracker) and the time limit is enforced.
         tracker.tick()
-        foreground = false
-        handler.removeCallbacks(ticker)
         tracker.flush()
         HistorySyncWorker.kick(this)
         guard?.stop()
@@ -498,6 +493,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(ticker)
         handler.removeCallbacks(siteRefresh)
         io.shutdownNow()
         guard?.shutdown()

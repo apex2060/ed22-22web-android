@@ -39,6 +39,13 @@ object BookmarkClient {
         return Bookmarks.idTokenOf(parsed)
     }
 
+    /** students/{studentId} with only `appAccess` (the per-app settings), as Firestore REST JSON; null when it can't be read. */
+    fun student(idToken: String, studentId: String): String? {
+        if (!Bookmarks.okStudent(studentId)) return null
+        val (code, text) = request("GET", "${root()}/students/${enc(studentId)}?mask.fieldPaths=appAccess", headers(idToken, json = false), null) ?: return null
+        return if (code in 200..299) text else null
+    }
+
     fun put(idToken: String, path: String, doc: Map<String, Any?>): Bookmarks.Ack {
         val (code, text) = request("POST", "${root()}:commit", headers(idToken, json = true), Bookmarks.commitWrite(PROJECT, path, doc, delete = false))
             ?: return Bookmarks.Ack(false, false, "network")

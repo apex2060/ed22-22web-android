@@ -14,8 +14,18 @@ data class PolicyConfig(
     val blockDownloads: Boolean = false,
 )
 
+/** Situation-dependent gates for [Policy.blockReason]. */
+data class Gate(
+    /** The parent turned on lockToEd22 for this child: ed22.org pages are limited to [Policy.LOCK_HOST] [Policy.LOCK_PATHS]. */
+    val lockEd22: Boolean = false,
+    /** Non-null = the child is out of time (reason "time_<why>"): everything but ed22.org waits, like Windows and the tablet. */
+    val timeUp: String? = null,
+)
+
 object Policy {
     const val ASSET_PREFIX = "file:///android_asset/"
+    const val LOCK_HOST = "us.ed22.org"
+    val LOCK_PATHS = listOf("/browser", "/studio")
 
     fun hostOf(url: String?): String = try { URI(url).host?.lowercase() ?: "" } catch (e: Exception) { "" }
 
@@ -25,7 +35,7 @@ object Policy {
     }
 
     /** Reason string if the URL must be blocked, else null. */
-    fun blockReason(url: String, cfg: PolicyConfig, categorizer: Categorizer? = null): String? {
+    fun blockReason(url: String, cfg: PolicyConfig, categorizer: Categorizer? = null, gate: Gate = Gate()): String? {
         if (url == "about:blank" || url.startsWith(ASSET_PREFIX)) return null
         val u = try { URI(url) } catch (e: Exception) { return "invalid_url" }
         val scheme = u.scheme?.lowercase()
@@ -33,7 +43,11 @@ object Policy {
         val host = u.host?.lowercase() ?: return "invalid_url"
         // Parent account pages (/me and below) on any ed22.org host are blocked for the child. This runs
         // before alwaysAllowHosts, which would otherwise let us.ed22.org/me through.
-        if (isEd22Host(host) && isMePath(u.rawPath)) return "parent_page"
+        if (isEd22Host(host) && isMePath(u.path)) return "parent_page"
+        // lockToEd22 (off by default): ed22.org pages only on us.ed22.org under /browser or /studio. Other sites are not affected.
+        if (gate.lockEd22 && isEd22Host(host) && !lockAllows(u)) return "locked_to_ed22"
+        // Out of time: everything but ed22.org (Home included) waits.
+        if (gate.timeUp != null && !isEd22Host(host)) return gate.timeUp
         if (cfg.alwaysAllowHosts.any { matchesHost(host, it) }) return null
         if (cfg.allowlistOnly && cfg.allowedHosts.none { matchesHost(host, it) }) return "not_on_allowlist"
         if (cfg.blockedHosts.any { matchesHost(host, it) }) return "blocked_host"
@@ -44,7 +58,16 @@ object Policy {
         return null
     }
 
-    fun isEd22Host(host: String) = host == "ed22.org" || host.endsWith(".ed22.org")
+    /** ed22.org and *.ed22.org; a trailing dot ("us.ed22.org.") is the same host. */
+    fun isEd22Host(host: String): Boolean { val h = host.lowercase().trimEnd('.'); return h == "ed22.org" || h.endsWith(".ed22.org") }
+
+    /** https, exactly [LOCK_HOST] (no trailing dot, credentials or odd port), and a path equal to or below one of [LOCK_PATHS]. */
+    private fun lockAllows(u: URI): Boolean {
+        if (!u.scheme.equals("https", true) || u.host?.lowercase() != LOCK_HOST || u.userInfo != null || (u.port != -1 && u.port != 443)) return false
+        val p = (u.path ?: return false).lowercase().trimEnd('/')
+        if (p.split('/', '\\').any { it == ".." || it == "." }) return false // "/browser/..%2fme" must not slip through
+        return LOCK_PATHS.any { p == it || p.startsWith("$it/") }
+    }
 
     /** /me and anything under /me/ (trailing slashes ignored). /memory and /me2 are not /me. */
     fun isMePath(rawPath: String?): Boolean {
