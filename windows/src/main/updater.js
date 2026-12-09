@@ -24,6 +24,7 @@ const MAX_BYTES = 600 * 1024 * 1024;
 // the app at some other program. The checksum in the doc then catches a damaged or swapped file.
 const URL_PREFIX = 'https://github.com/apex2060/ed22-22web-android/releases/download/';
 const SETUP_RE = /^22Web-Setup-(\d+\.\d+\.\d+)\.exe$/;
+const RELEASES_PAGE = 'https://github.com/apex2060/ed22-22web-android/releases';
 
 /** [major, minor, patch] or null. Plain x.y.z only (no prerelease tags). */
 function parseVersion(v) {
@@ -70,7 +71,39 @@ function parseOffer(doc) {
   const file = url.split('/').pop();
   const m = SETUP_RE.exec(file);
   if (!m || m[1] !== version) return null;
-  return { version, url, sha256, portableUrl: String(w.portableUrl || '') };
+  // Release page for the portable "download it yourself" link: only this repo's releases (never a link from elsewhere).
+  const rel = String(w.releaseUrl || '');
+  const releaseUrl = rel.startsWith(RELEASES_PAGE + '/') && !/[?#\s]/.test(rel) ? rel : `${RELEASES_PAGE}/tag/windows-${version}`;
+  return { version, url, sha256, portableUrl: String(w.portableUrl || ''), releaseUrl };
+}
+
+/**
+ * What the Parent area shows about updates, from Updater.status (or null when this copy does not update itself).
+ * Returns { text, canCheck, canRestart, releaseUrl }. fmtTime(ms) -> "1:45 PM".
+ */
+function statusView(st, fmtTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) {
+  if (!st) return { text: 'Updates are checked only by the installed Windows app.', canCheck: false, canRestart: false, releaseUrl: '' };
+  const at = st.checkedAt ? ` (checked ${fmtTime(st.checkedAt)})` : '';
+  switch (st.state) {
+    case 'checking': return { text: 'Checking for updates…', canCheck: false, canRestart: false, releaseUrl: '' };
+    case 'downloading': return { text: `Downloading update ${st.version}…`, canCheck: false, canRestart: false, releaseUrl: '' };
+    case 'staged': return { text: `Update ${st.version} downloaded. It installs when you restart.`, canCheck: false, canRestart: true, releaseUrl: '' };
+    case 'installing': return { text: `Installing update ${st.version}. Windows may ask for administrator approval.`, canCheck: false, canRestart: false, releaseUrl: '' };
+    case 'portable': return { text: `Update ${st.version} is available. Portable copy: download the update from the release page.`, canCheck: true, canRestart: false, releaseUrl: st.releaseUrl || RELEASES_PAGE };
+    case 'none': return { text: `Up to date${at}`, canCheck: true, canRestart: false, releaseUrl: '' };
+    case 'error': return { text: `Could not check for updates${at}: ${st.error || 'unknown error'}`, canCheck: true, canRestart: false, releaseUrl: '' };
+    default: return { text: 'Not checked yet. Updates are checked 2 minutes after start and every 6 hours.', canCheck: true, canRestart: false, releaseUrl: '' };
+  }
+}
+
+/** A short, readable reason for the Parent area (no URLs or file paths). */
+function friendlyError(e) {
+  const m = String((e && e.message) || e || '');
+  if (/checksum/.test(m)) return 'the download did not match its checksum, so it was thrown away';
+  if (/too large/.test(m)) return 'the download was too large';
+  if (/^content\/apps \d+/.test(m) || /^download \d+/.test(m)) return `the server answered ${m.split(' ').pop()}`;
+  if (/fetch|network|ENOTFOUND|ECONN|ERR_|timed? ?out/i.test(m)) return 'no internet connection';
+  return m.slice(0, 80) || 'unknown error';
 }
 
 function sha256File(file) {
@@ -99,6 +132,15 @@ class Updater {
     this.timer = null;
     this.busy = false;
     this.tried = false; // an install was started in this run
+    // What the Parent area shows: state 'idle' | 'checking' | 'downloading' | 'none' | 'staged' | 'portable' | 'error' | 'installing'
+    const staged = this._readState();
+    this.status = staged && compareVersions(staged.version, currentVersion) > 0 && canInstall
+      ? { state: 'staged', version: staged.version, checkedAt: 0 }
+      : { state: 'idle', checkedAt: 0 };
+  }
+
+  _set(st) {
+    this.status = { checkedAt: this.status.checkedAt, ...st };
   }
 
   start() {
@@ -147,23 +189,35 @@ class Updater {
   async check() {
     if (this.busy) return 'busy';
     this.busy = true;
+    const prev = this.status;
+    this._set({ state: 'checking' });
     try {
       const offer = await this._offer();
+      const checkedAt = this.now();
       if (!offer || !(compareVersions(offer.version, this.currentVersion) > 0)) {
         this._clean(null);
+        this.status = { state: 'none', checkedAt };
         return 'none';
       }
       if (!this.canInstall) {
         this.log('update_available', { from: this.currentVersion, to: offer.version, mode: 'portable' });
+        this.status = { state: 'portable', version: offer.version, releaseUrl: offer.releaseUrl, checkedAt };
         return 'notified';
       }
       const staged = this._readState();
-      if (staged && staged.version === offer.version && staged.sha256 === offer.sha256 && fs.existsSync(path.join(this.dir, staged.file))) return 'staged';
+      if (staged && staged.version === offer.version && staged.sha256 === offer.sha256 && fs.existsSync(path.join(this.dir, staged.file))) {
+        this.status = { state: 'staged', version: offer.version, checkedAt };
+        return 'staged';
+      }
       this.log('update_available', { from: this.currentVersion, to: offer.version, mode: 'installer' });
+      this.status = { state: 'downloading', version: offer.version, checkedAt };
       await this._download(offer);
+      this.status = { state: 'staged', version: offer.version, checkedAt };
       return 'staged';
     } catch (e) {
       this.log('update_failed', { stage: 'check', reason: String(e && e.message || e).slice(0, 120) });
+      this.status = { state: 'error', error: friendlyError(e), checkedAt: this.now() };
+      if (prev && prev.state === 'staged' && this._readState()) this.status = { ...prev }; // a downloaded update is still there
       return 'none';
     } finally {
       this.busy = false;
@@ -211,25 +265,30 @@ class Updater {
   /**
    * Install the staged setup now, if there is one that is newer than this version, still matches its checksum, and
    * has not been tried in the last 24 hours. Resolves true when setup was started (the caller should quit).
+   * opts.now: the parent pressed "Restart to update", so skip the 24-hour wait and the once-per-run rule (same checks otherwise).
    */
-  async installStaged() {
-    if (!this.canInstall || this.tried) return false;
+  async installStaged(opts = {}) {
+    if (!this.canInstall || (this.tried && !opts.now)) return false;
     const s = this._readState();
     if (!s) return false;
     const file = path.join(this.dir, s.file);
-    if (!(compareVersions(s.version, this.currentVersion) > 0)) { this._clean(null); return false; }
-    if (this.now() - (s.tried || 0) < RETRY_AFTER_MS) return false;
+    if (!(compareVersions(s.version, this.currentVersion) > 0)) { this._clean(null); this.status = { state: 'idle', checkedAt: this.status.checkedAt }; return false; }
+    if (!opts.now && this.now() - (s.tried || 0) < RETRY_AFTER_MS) return false;
     try {
       if ((await sha256File(file)) !== s.sha256) throw new Error('staged file changed');
     } catch (e) {
       this.log('update_failed', { stage: 'verify', reason: String(e && e.message || e).slice(0, 120) });
       this._clean(null);
+      this.status = { state: 'error', error: 'the downloaded update had changed, so it was deleted', checkedAt: this.status.checkedAt };
       return false;
     }
     this.tried = true;
     this._writeState({ ...s, tried: this.now() });
     this.log('update_install', { from: this.currentVersion, to: s.version });
-    return this._run(file);
+    this._set({ state: 'installing', version: s.version });
+    const started = await this._run(file);
+    if (!started) this._set({ state: 'staged', version: s.version }); // approval declined: still downloaded, try again
+    return started;
   }
 
   /** Start setup silently. Elevates through PowerShell (UAC) when this process is not already an administrator. */
@@ -257,4 +316,4 @@ class Updater {
   }
 }
 
-module.exports = { Updater, parseVersion, compareVersions, parseOffer, sha256File, URL_PREFIX };
+module.exports = { Updater, parseVersion, compareVersions, parseOffer, statusView, friendlyError, sha256File, URL_PREFIX, RELEASES_PAGE };

@@ -9,6 +9,11 @@
 
 ---
 
+## What's new in 1.4.3
+
+- **Version and updates in the Parent area.** Parent area (parent PIN) › Settings shows **22 Web <version>** and the update status: "Up to date (checked 1:45 PM)", "Checking for updates…", "Downloading update 1.4.4…", "Update 1.4.4 downloaded. It installs when you restart.", a portable-copy notice with the release page, or why a check failed (no internet, server error, checksum mismatch).
+- **Check for updates** runs the updater's normal check right away (same content/apps offer, same SHA-256 check, never a downgrade). When an update is downloaded, **Restart to update** installs it now, the same silent way as on quit (Windows asks for administrator approval as usual), and setup reopens 22 Web. If approval is declined, 22 Web keeps running and the button stays. A portable copy shows **Open the release page** (opens in the normal web browser) instead.
+
 ## What's new in 1.4.2
 
 - **Lock to Ed22 only limits ed22.org pages.** In 1.4.1 the lock blocked every site outside `us.ed22.org` `/browser` and `/studio`, including the open web (google.com and so on). Now the lock only applies to `ed22.org` and `*.ed22.org`: there, only `https://us.ed22.org` pages under `lockAllowedPaths` open, and other ed22 paths and hosts show the blocked page (`locked_to_ed22`). Every other site ignores the lock and follows the normal rules (allowlist-only, blocked hosts, categories, screen time) exactly as in 1.4.0.
@@ -223,7 +228,9 @@ Built in and always on: no incognito or guest mode, and no `<webview>`. Pages ca
 
 22Web looks for a newer version 2 minutes after it starts and every 6 hours. It reads `windows.web22` (`versionName`, `url`, `sha256`) from the public Firestore doc `content/apps`, the same field the /browser page uses for its Install link. If the version is newer, 22Web downloads the setup file into its data folder and checks the SHA-256. The `url` must be a setup file on this repo's GitHub releases (`22Web-Setup-<versionName>.exe`).
 
-The downloaded setup is installed silently at a safe moment: the next time 22Web starts (before any window or sign-in) or when it is quit, never while someone is using it. The same or an older version is never installed. Setup reopens 22Web when it finishes. Because the install is per machine, Windows asks for administrator approval. If that is declined (for example on a child's standard account), 22Web keeps working and asks again after 24 hours. A portable copy is never updated; it only writes `update_available` to the log. Set `"autoUpdate": false` in the managed config to turn all of this off. Log lines (`update_available`, `update_downloaded`, `update_install`, `update_failed`) hold versions and short reasons only.
+The downloaded setup is installed silently at a safe moment: the next time 22Web starts (before any window or sign-in) or when it is quit, never while someone is using it. The same or an older version is never installed. Setup reopens 22Web when it finishes. Because the install is per machine, Windows asks for administrator approval. If that is declined (for example on a child's standard account), 22Web keeps working and asks again after 24 hours. A portable copy is never updated; it only writes `update_available` to the log. Set `"autoUpdate": false` in the managed config to turn all of this off. Log lines (`update_available`, `update_downloaded`, `update_install`, `update_failed`, `update_check_manual`) hold versions and short reasons only.
+
+**Checking by hand (1.4.3+).** Parent area › Settings shows the version and the last check. **Check for updates** checks now; **Restart to update** installs a downloaded update right away instead of waiting for the next start or quit (it skips the 24-hour wait after a declined prompt, so a parent can approve it on the spot). Portable copies get a link to the release page. You can also see the version in Windows Settings › Apps › Installed apps › 22Web.
 
 Versions before 1.4.0 have no updater, so each computer needs one manual install of 1.4.0 or later.
 

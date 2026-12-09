@@ -39,5 +39,9 @@ contextBridge.exposeInMainWorld('ed22', {
     settings: () => ipcRenderer.invoke('parent:settings'),
     setAccess: (type, value) => ipcRenderer.invoke('parent:setAccess', String(type || ''), String(value || '')),
     moreTime: () => ipcRenderer.invoke('parent:moreTime'),
+    update: () => ipcRenderer.invoke('parent:update'),
+    checkUpdate: () => ipcRenderer.invoke('parent:checkUpdate'),
+    restartUpdate: () => ipcRenderer.invoke('parent:restartUpdate'),
+    openRelease: (url) => ipcRenderer.invoke('parent:openRelease', String(url || '')),
   },
 });
