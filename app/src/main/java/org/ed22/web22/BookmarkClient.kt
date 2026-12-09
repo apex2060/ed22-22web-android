@@ -8,11 +8,11 @@ import org.ed22.web22.core.Bookmarks
 import org.ed22.web22.core.Json
 
 /**
- * Writes profile/{uid}/bookmarks for the parent the kiosk already identified.
+ * Writes `students/{studentId}/team/portfolio/bookmarks/{id}` as the parent the kiosk already identified.
  *
  * The kiosk's siteToken is an explorerAuth custom token, not a Firestore bearer token. This exchanges it
  * (the same Identity Toolkit call the ed22.org page makes) and commits the document with POST, which
- * Android's HttpURLConnection can send. Tokens are never logged.
+ * Android's HttpURLConnection can send. Tokens are never logged. The parent profile bookmark collection is not used.
  *
  * The web API key is public by design; it is the same one Windows uses (windows/src/main/config.js).
  */
@@ -51,16 +51,18 @@ object BookmarkClient {
         return Bookmarks.ack(code, text, missingOk = true)
     }
 
-    fun list(idToken: String, uid: String): BookmarkStore.RemoteList {
-        if (uid.isEmpty() || uid.contains('/') || uid.any { it.isWhitespace() }) return BookmarkStore.RemoteList(ok = false)
+    fun list(idToken: String, studentId: String): BookmarkStore.RemoteList {
+        val collection = Bookmarks.collection(studentId)
+        if (collection.isEmpty()) return BookmarkStore.RemoteList(ok = false)
         val docs = ArrayList<Map<String, Any?>>()
         var page = ""
+        val coll = collection.split('/').joinToString("/") { enc(it) }
         repeat(5) {
             val q = buildString {
                 append("pageSize=100")
                 if (page.isNotEmpty()) append("&pageToken=").append(enc(page))
             }
-            val (code, text) = request("GET", "${root()}/profile/${enc(uid)}/bookmarks?$q", headers(idToken, json = false), null)
+            val (code, text) = request("GET", "${root()}/$coll?$q", headers(idToken, json = false), null)
                 ?: return BookmarkStore.RemoteList(ok = false)
             if (code == 404) return BookmarkStore.RemoteList(ok = true, docs = docs)
             if (code == 401 || code == 403 || text.contains("PERMISSION_DENIED")) return BookmarkStore.RemoteList(ok = false, denied = true)

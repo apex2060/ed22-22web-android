@@ -6,19 +6,25 @@ import java.security.MessageDigest
 import java.time.Instant
 
 /**
- * Bookmarks for 22 Web. One document per page on the signed-in parent's profile:
+ * Bookmarks for 22 Web. One document per page on that child's student record:
  *
- *   profile/{parentUid}/bookmarks/{id}
+ *   students/{studentId}/team/portfolio/bookmarks/{id}
  *   id = hex SHA-256 of the normalized URL
  *   { url, title, img, createdAt (timestamp), studentId }
  *
- * img is an http(s) URL, never image bytes. The same normalized URL is the same document.
- * A local copy is shown while offline; puts and deletes stay queued and retry. PERMISSION_DENIED is not retried.
- * Firestore rules for this path are not in this repo.
+ * `students/{studentId}/bookmarks/{id}` matches role `bookmarks`, allowed only when that role is in
+ * `student.team[uid].roles`. A parent on the team does not have that role, so the write is denied.
+ * `students/{studentId}/team/bookmarks/{id}` is not a document path (five segments). History already
+ * writes `students/{studentId}/team/portfolio/activity/{docId}`, which the same rule allows for anyone
+ * on the team (`role == "team"` and `student.team[uid] != null`). Bookmarks are the sibling collection.
+ * `profile/{parentUid}/bookmarks` is not read or written. Rules are not changed here.
+ *
+ * img is an http(s) URL, never image bytes. The same normalized URL is the same document for that child.
+ * Each child's local copy and upload queue are separate. PERMISSION_DENIED is not retried.
  *
  * Android has no parent ID token of its own. [idTokenOf] reads the Identity Toolkit exchange of the
- * explorerAuth custom token the kiosk already gives 22 Web. The write is a Firestore `documents:commit`
- * (POST) of this document, because HttpURLConnection on Android does not reliably send PATCH.
+ * explorerAuth custom token the kiosk already gives 22 Web. The write is still as that parent, via a
+ * Firestore `documents:commit` (POST), because HttpURLConnection on Android does not reliably send PATCH.
  */
 object Bookmarks {
     const val MENU_MAX = 20
@@ -86,11 +92,22 @@ object Bookmarks {
         return dig.joinToString("") { "%02x".format(it) }
     }
 
-    fun path(uid: String?, id: String?): String {
-        val u = uid ?: return ""
-        if (u.isEmpty() || u.length > 128 || u.contains('/') || u.any { it.isWhitespace() }) return ""
-        if (id == null || !ID.matches(id)) return ""
-        return "profile/$u/bookmarks/$id"
+    /** '' when [studentId] cannot be a path segment. */
+    fun okStudent(studentId: String?): Boolean {
+        val s = studentId ?: return false
+        return s.isNotEmpty() && s.length <= 128 && !s.contains('/') && s.none { it.isWhitespace() }
+    }
+
+    /** Collection `students/{studentId}/team/portfolio/bookmarks`, or '' when the id is not usable. */
+    fun collection(studentId: String?): String {
+        if (!okStudent(studentId)) return ""
+        return "students/$studentId/team/portfolio/bookmarks"
+    }
+
+    fun path(studentId: String?, id: String?): String {
+        val c = collection(studentId)
+        if (c.isEmpty() || id == null || !ID.matches(id)) return ""
+        return "$c/$id"
     }
 
     fun cleanTitle(t: String?): String =
@@ -155,7 +172,7 @@ object Bookmarks {
 
     /**
      * POST body for `documents:commit`. [delete] writes a delete; otherwise an update (create if missing)
-     * of [docPath] (`profile/{uid}/bookmarks/{id}`).
+     * of [docPath] (`students/{studentId}/team/portfolio/bookmarks/{id}`).
      */
     fun commitWrite(project: String, docPath: String, doc: Map<String, Any?>?, delete: Boolean): String {
         val name = "projects/$project/databases/(default)/documents/$docPath"
@@ -254,8 +271,9 @@ object Bookmarks {
 }
 
 /**
- * Local bookmark copy plus the upload queue. [list] returns null when the read failed (keep the local copy).
- * [token] null means offline. [uid] is the signed-in parent, used to pull the collection even when nothing is queued.
+ * Local bookmark copy plus the upload queue, both keyed by student id. [list] returns null when the read failed
+ * (keep that child's local copy). [token] null means offline. [currentStudent] is pulled even when nothing is queued,
+ * so changing the child switches the list. Another child's rows and pending writes are never listed as this child's.
  */
 class BookmarkStore(
     private val file: File,
@@ -263,8 +281,8 @@ class BookmarkStore(
     private val token: () -> String?,
     private val put: (token: String, path: String, doc: Map<String, Any?>) -> Bookmarks.Ack,
     private val delete: (token: String, path: String) -> Bookmarks.Ack,
-    private val list: (token: String, uid: String) -> RemoteList?,
-    private val uid: () -> String = { "" },
+    private val list: (token: String, studentId: String) -> RemoteList?,
+    private val currentStudent: () -> String = { "" },
 ) {
     data class RemoteList(val ok: Boolean, val denied: Boolean = false, val docs: List<Map<String, Any?>> = emptyList())
 
@@ -279,25 +297,24 @@ class BookmarkStore(
 
     private data class Row(
         val id: String,
-        val uid: String,
+        val studentId: String,
         val url: String,
         val title: String,
         val img: String,
         val createdAt: Long,
-        val studentId: String,
         var remote: Boolean,
     ) {
         fun toDoc(): Map<String, Any?> = linkedMapOf(
             "url" to url, "title" to title, "img" to img, "createdAt" to createdAt, "studentId" to studentId,
         )
         fun toMap(): Map<String, Any?> = linkedMapOf(
-            "id" to id, "uid" to uid, "url" to url, "title" to title, "img" to img,
-            "createdAt" to createdAt, "studentId" to studentId, "remote" to remote,
+            "id" to id, "studentId" to studentId, "url" to url, "title" to title, "img" to img,
+            "createdAt" to createdAt, "remote" to remote,
         )
     }
 
     private data class Pending(
-        val uid: String,
+        val studentId: String,
         val id: String,
         val op: String,
         var attempts: Int = 0,
@@ -313,57 +330,55 @@ class BookmarkStore(
     private var running = false
     private var again = false
 
-    fun anyUid(): String = synchronized(lock) { load(); rows.firstOrNull()?.uid.orEmpty() }
-
-    fun has(uid: String, url: String): Boolean = synchronized(lock) {
+    fun has(studentId: String, url: String): Boolean = synchronized(lock) {
         load()
         val id = Bookmarks.idFor(url)
-        val u = uid.ifEmpty { rows.firstOrNull()?.uid.orEmpty() }
-        if (u.isEmpty() || id.isEmpty()) return false
-        rows.any { it.uid == u && it.id == id }
+        if (!Bookmarks.okStudent(studentId) || id.isEmpty()) return false
+        rows.any { it.studentId == studentId && it.id == id }
     }
 
-    fun publicList(uid: String): List<Map<String, Any?>> = synchronized(lock) {
+    fun publicList(studentId: String): List<Map<String, Any?>> = synchronized(lock) {
         load()
-        val u = uid.ifEmpty { rows.firstOrNull()?.uid.orEmpty() }
-        rows.filter { it.uid == u }.sortedByDescending { it.createdAt }.take(Bookmarks.WINDOW_MAX)
+        if (!Bookmarks.okStudent(studentId)) return emptyList()
+        rows.filter { it.studentId == studentId }.sortedByDescending { it.createdAt }.take(Bookmarks.WINDOW_MAX)
             .map { mapOf("url" to it.url, "title" to it.title, "img" to it.img) }
     }
 
-    fun menuItems(uid: String): List<Map<String, Any?>> = publicList(uid).take(Bookmarks.MENU_MAX)
+    fun menuItems(studentId: String): List<Map<String, Any?>> = publicList(studentId).take(Bookmarks.MENU_MAX)
 
-    fun add(uid: String, studentId: String, url: String, title: String, img: String): Boolean = synchronized(lock) {
+    fun add(studentId: String, url: String, title: String, img: String): Boolean = synchronized(lock) {
         load()
         val norm = Bookmarks.normalizeUrl(url)
         val id = Bookmarks.idFor(norm)
-        if (uid.isEmpty() || uid.length > 128 || uid.contains('/') || uid.any { it.isWhitespace() } || id.isEmpty()) return false
-        if (rows.any { it.uid == uid && it.id == id }) return false
-        rows.add(0, Row(id, uid.take(128), norm, Bookmarks.cleanTitle(title), Bookmarks.pickImage(img, null, null), now(), studentId.take(64), remote = false))
-        pending.removeAll { it.uid == uid && it.id == id }
-        pending += Pending(uid.take(128), id, "put")
-        trim(uid)
+        if (!Bookmarks.okStudent(studentId) || id.isEmpty()) return false
+        val sid = studentId.take(128)
+        if (rows.any { it.studentId == sid && it.id == id }) return false
+        rows.add(0, Row(id, sid, norm, Bookmarks.cleanTitle(title), Bookmarks.pickImage(img, null, null), now(), remote = false))
+        pending.removeAll { it.studentId == sid && it.id == id }
+        pending += Pending(sid, id, "put")
+        trim(sid)
         save()
         if (running) again = true
         true
     }
 
-    fun remove(uid: String, url: String): Boolean = synchronized(lock) {
+    fun remove(studentId: String, url: String): Boolean = synchronized(lock) {
         load()
         val id = Bookmarks.idFor(url)
-        if (uid.isEmpty() || id.isEmpty()) return false
-        val row = rows.find { it.uid == uid && it.id == id } ?: return false
-        rows.removeAll { it.uid == uid && it.id == id }
-        pending.removeAll { it.uid == uid && it.id == id }
-        if (row.remote) pending += Pending(uid, id, "delete")
+        if (!Bookmarks.okStudent(studentId) || id.isEmpty()) return false
+        val row = rows.find { it.studentId == studentId && it.id == id } ?: return false
+        rows.removeAll { it.studentId == studentId && it.id == id }
+        pending.removeAll { it.studentId == studentId && it.id == id }
+        if (row.remote) pending += Pending(studentId, id, "delete")
         save()
         if (running) again = true
         true
     }
 
-    /** 'added', 'removed', or 'rejected'. Already saved -> remove. */
-    fun toggle(uid: String, studentId: String, url: String, title: String, img: String): String =
-        if (has(uid, url)) { if (remove(uid, url)) "removed" else "rejected" }
-        else if (add(uid, studentId, url, title, img)) "added" else "rejected"
+    /** 'added', 'removed', or 'rejected'. Already saved for this child -> remove. Another child's copy is left alone. */
+    fun toggle(studentId: String, url: String, title: String, img: String): String =
+        if (has(studentId, url)) { if (remove(studentId, url)) "removed" else "rejected" }
+        else if (add(studentId, url, title, img)) "added" else "rejected"
 
     fun flush(): Result {
         synchronized(lock) {
@@ -398,35 +413,35 @@ class BookmarkStore(
             pending.filter { !it.denied && it.attempts < Bookmarks.MAX_ATTEMPTS }.map { it.copy() }
         }
         for (item in work) {
-            val docPath = Bookmarks.path(item.uid, item.id)
+            val docPath = Bookmarks.path(item.studentId, item.id)
             if (docPath.isEmpty()) {
                 synchronized(lock) {
-                    pending.find { it.uid == item.uid && it.id == item.id && it.op == item.op }?.let { it.denied = true; it.reason = "bad_path" }
+                    pending.find { it.studentId == item.studentId && it.id == item.id && it.op == item.op }?.let { it.denied = true; it.reason = "bad_path" }
                 }
                 denied++
                 continue
             }
             val res = if (item.op == "delete") {
                 val deleted = try { delete(tok, docPath) } catch (e: Exception) { Bookmarks.Ack(false, false, "network") }
-                if (deleted.ok) justDeleted += "${item.uid}|${item.id}"
+                if (deleted.ok) justDeleted += "${item.studentId}|${item.id}"
                 deleted
             } else {
-                val doc = synchronized(lock) { rows.find { it.uid == item.uid && it.id == item.id }?.toDoc() }
+                val doc = synchronized(lock) { rows.find { it.studentId == item.studentId && it.id == item.id }?.toDoc() }
                 if (doc == null) {
-                    synchronized(lock) { pending.removeAll { it.uid == item.uid && it.id == item.id && it.op == "put" } }
+                    synchronized(lock) { pending.removeAll { it.studentId == item.studentId && it.id == item.id && it.op == "put" } }
                     continue
                 }
                 try { put(tok, docPath, doc) } catch (e: Exception) { Bookmarks.Ack(false, false, "network") }
             }
             synchronized(lock) {
-                val p = pending.find { it.uid == item.uid && it.id == item.id && it.op == item.op }
+                val p = pending.find { it.studentId == item.studentId && it.id == item.id && it.op == item.op }
                 if (p != null) p.attempts += 1
                 if (res.ok) {
                     if (item.op == "put") {
-                        rows.find { it.uid == item.uid && it.id == item.id }?.remote = true
-                        justPut += "${item.uid}|${item.id}"
+                        rows.find { it.studentId == item.studentId && it.id == item.id }?.remote = true
+                        justPut += "${item.studentId}|${item.id}"
                     }
-                    pending.removeAll { it.uid == item.uid && it.id == item.id && it.op == item.op }
+                    pending.removeAll { it.studentId == item.studentId && it.id == item.id && it.op == item.op }
                     uploaded++
                 } else if (res.denied) {
                     if (p != null) { p.denied = true; p.reason = "PERMISSION_DENIED" }
@@ -437,24 +452,24 @@ class BookmarkStore(
                 }
             }
         }
-        val uids = synchronized(lock) {
-            (rows.map { it.uid } + pending.map { it.uid } + listOf(try { uid() } catch (e: Exception) { "" }))
-                .filter { it.isNotEmpty() }.toSet()
+        val students = synchronized(lock) {
+            (rows.map { it.studentId } + pending.map { it.studentId } + listOf(try { currentStudent() } catch (e: Exception) { "" }))
+                .filter { Bookmarks.okStudent(it) }.toSet()
         }
-        for (u in uids) {
-            val listed = try { list(tok, u) } catch (e: Exception) { null }
+        for (sid in students) {
+            val listed = try { list(tok, sid) } catch (e: Exception) { null }
             if (listed == null || !listed.ok) {
                 if (listed?.denied == true) denied++
                 continue
             }
-            synchronized(lock) { merge(u, listed.docs, justPut, justDeleted) }
+            synchronized(lock) { merge(sid, listed.docs, justPut, justDeleted) }
         }
         synchronized(lock) { save() }
         val queued = synchronized(lock) { pending.count { !it.denied } }
         return Result(uploaded, failed, denied, queued)
     }
 
-    private fun merge(uid: String, docs: List<Map<String, Any?>>, justPut: Set<String>, justDeleted: Set<String>) {
+    private fun merge(studentId: String, docs: List<Map<String, Any?>>, justPut: Set<String>, justDeleted: Set<String>) {
         val remote = LinkedHashMap<String, Map<String, Any?>>()
         for (d in docs) {
             val url = Bookmarks.normalizeUrl(d["url"] as? String)
@@ -462,51 +477,52 @@ class BookmarkStore(
             val id = Bookmarks.idFor(url)
             val given = d["id"] as? String ?: ""
             if (given.isNotEmpty() && given != id) continue
-            if ("$uid|$id" in justDeleted) continue
+            if ("$studentId|$id" in justDeleted) continue
             remote[id] = d
         }
-        fun pendingOf(id: String) = pending.find { it.uid == uid && it.id == id && !it.denied }
+        fun pendingOf(id: String) = pending.find { it.studentId == studentId && it.id == id && !it.denied }
         val kept = ArrayList<Row>()
         val seen = HashSet<String>()
         for (b in rows) {
-            if (b.uid != uid) { kept += b; continue }
+            if (b.studentId != studentId) { kept += b; continue }
             val p = pendingOf(b.id)
             if (p != null && p.op == "put") { kept += b; seen += b.id; continue }
             val d = remote[b.id]
             if (d != null) {
-                kept += fromRemote(uid, b.id, d, b.createdAt)
+                kept += fromRemote(studentId, b.id, d, b.createdAt)
                 seen += b.id
                 continue
             }
             // Kept when it never reached the server, or this flush just wrote it and the list has not caught up.
-            if (!b.remote || "$uid|${b.id}" in justPut) { kept += b; seen += b.id }
+            if (!b.remote || "$studentId|${b.id}" in justPut) { kept += b; seen += b.id }
         }
         for ((id, d) in remote) {
             if (id in seen) continue
             val p = pendingOf(id)
             if (p != null && (p.op == "delete" || p.op == "put")) continue
             if (Bookmarks.normalizeUrl(d["url"] as? String).isEmpty()) continue
-            kept += fromRemote(uid, id, d, Bookmarks.epoch(d["createdAt"]))
+            kept += fromRemote(studentId, id, d, Bookmarks.epoch(d["createdAt"]))
         }
         rows.clear()
         rows.addAll(kept)
     }
 
-    private fun fromRemote(uid: String, id: String, d: Map<String, Any?>, fallbackCreated: Long): Row {
+    /** The collection we listed is the child. A studentId field on the document does not move the row. */
+    private fun fromRemote(studentId: String, id: String, d: Map<String, Any?>, fallbackCreated: Long): Row {
         val url = Bookmarks.normalizeUrl(d["url"] as? String)
         val created = Bookmarks.epoch(d["createdAt"]).takeIf { it > 0 } ?: fallbackCreated
         return Row(
-            id, uid, url, Bookmarks.cleanTitle(d["title"] as? String),
+            id, studentId, url, Bookmarks.cleanTitle(d["title"] as? String),
             Bookmarks.pickImage(d["img"] as? String, null, null),
-            created, (d["studentId"] as? String ?: "").take(64), remote = true,
+            created, remote = true,
         )
     }
 
-    private fun trim(uid: String) {
-        val mine = rows.filter { it.uid == uid }.sortedByDescending { it.createdAt }
+    private fun trim(studentId: String) {
+        val mine = rows.filter { it.studentId == studentId }.sortedByDescending { it.createdAt }
         if (mine.size <= Bookmarks.MAX_STORED) return
         val drop = mine.drop(Bookmarks.MAX_STORED).map { it.id }.toSet()
-        rows.removeAll { it.uid == uid && it.id in drop && pending.none { p -> p.uid == uid && p.id == it.id } }
+        rows.removeAll { it.studentId == studentId && it.id in drop && pending.none { p -> p.studentId == studentId && p.id == it.id } }
     }
 
     private fun load() {
@@ -517,21 +533,22 @@ class BookmarkStore(
             val m = item as? Map<*, *> ?: continue
             val url = Bookmarks.normalizeUrl(m["url"] as? String)
             val id = Bookmarks.idFor(url)
-            val u = m["uid"] as? String ?: ""
-            if (url.isEmpty() || id.isEmpty() || u.isEmpty() || u.contains('/')) continue
+            val sid = m["studentId"] as? String ?: ""
+            if (url.isEmpty() || id.isEmpty() || !Bookmarks.okStudent(sid)) continue
             rows += Row(
-                id, u.take(128), url, Bookmarks.cleanTitle(m["title"] as? String),
+                id, sid.take(128), url, Bookmarks.cleanTitle(m["title"] as? String),
                 Bookmarks.pickImage(m["img"] as? String, null, null), Bookmarks.epoch(m["createdAt"]),
-                (m["studentId"] as? String ?: "").take(64), m["remote"] == true,
+                m["remote"] == true,
             )
         }
         for (item in (raw["pending"] as? List<*>).orEmpty()) {
             val m = item as? Map<*, *> ?: continue
             val op = m["op"] as? String ?: continue
             if (op != "put" && op != "delete") continue
-            val u = m["uid"] as? String ?: continue
+            val sid = m["studentId"] as? String ?: continue
             val id = m["id"] as? String ?: continue
-            pending += Pending(u, id, op, (m["attempts"] as? Number)?.toInt() ?: 0, m["denied"] == true, m["reason"] as? String ?: "")
+            if (!Bookmarks.okStudent(sid)) continue
+            pending += Pending(sid, id, op, (m["attempts"] as? Number)?.toInt() ?: 0, m["denied"] == true, m["reason"] as? String ?: "")
         }
     }
 
@@ -540,7 +557,7 @@ class BookmarkStore(
         val payload = linkedMapOf(
             "bookmarks" to rows.map { it.toMap() },
             "pending" to pending.map {
-                linkedMapOf("uid" to it.uid, "id" to it.id, "op" to it.op, "attempts" to it.attempts, "denied" to it.denied, "reason" to it.reason)
+                linkedMapOf("studentId" to it.studentId, "id" to it.id, "op" to it.op, "attempts" to it.attempts, "denied" to it.denied, "reason" to it.reason)
             },
         )
         val tmp = File(file.path + ".tmp")

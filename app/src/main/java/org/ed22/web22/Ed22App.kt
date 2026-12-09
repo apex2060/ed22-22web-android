@@ -77,8 +77,8 @@ class Ed22App : Application() {
             token = { bookmarkToken() },
             put = { t, path, doc -> BookmarkClient.put(t, path, doc) },
             delete = { t, path -> BookmarkClient.delete(t, path) },
-            list = { t, uid -> BookmarkClient.list(t, uid) },
-            uid = { ensureParentUid() },
+            list = { t, sid -> BookmarkClient.list(t, sid) },
+            currentStudent = { studentId },
         )
         buildReporter()
         scheduleReports()
@@ -115,6 +115,7 @@ class Ed22App : Application() {
             log.append("child_selected", mapOf("studentId" to studentId, "from" to "kiosk", "kiosk" to s.linked))
             buildReporter()
             HistorySyncWorker.kick(this)
+            try { bookmarks.flush() } catch (e: Exception) { }
         }
     }
 
@@ -151,7 +152,7 @@ class Ed22App : Application() {
         }
         return org.ed22.web22.core.SiteContext.build(info.uid, info.sid, info.name, info.tool, BuildConfig.VERSION_NAME,
             org.ed22.web22.core.SiteContext.history(entries, info.sid),
-            bookmarks.publicList(info.uid.ifEmpty { parentUid }))
+            bookmarks.publicList(info.sid))
     }
 
     /** Parent uid from the kiosk, remembered so bookmarks can be shown before the next site-token call. */
@@ -163,7 +164,8 @@ class Ed22App : Application() {
     }
 
     /**
-     * ID token for profile/{uid}/bookmarks. Exchanges the kiosk's explorerAuth custom token.
+     * ID token for the child's bookmark collection. Exchanges the kiosk's explorerAuth custom token
+     * (the signed-in parent). The write stays on that parent's credentials.
      * Null when the kiosk has no token (offline queue keeps the local copy). Never logged.
      */
     private fun bookmarkToken(): String? {
