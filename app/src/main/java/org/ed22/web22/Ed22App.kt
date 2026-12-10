@@ -159,13 +159,17 @@ class Ed22App : Application() {
             val ttl = if (org.ed22.web22.core.ChildAccess.timeUp(it.tool, age) != null) 30_000L else 5 * 60_000L
             if (it.sid == sid && age < ttl) return it
         }
+        val asked = SystemClock.elapsedRealtime() // leftMs is as of now, not as of when the slower calls below finish
         val child = KioskLink.request(this, "getCurrentChild")
         val name = (child?.get("studentId") as? String)?.takeIf { it == sid }?.let { child["name"] as? String }.orEmpty()
-        val tool = org.ed22.web22.core.SiteContext.tool(KioskLink.request(this, "getToolInstance", mapOf("studentId" to sid)))
+        val answer = KioskLink.request(this, "getToolInstance", mapOf("studentId" to sid))
+        // No answer (Little Explorer busy, restarting): keep what we knew, a failed ask must not lift Time's Up or drop the countdown.
+        if (answer == null) siteInfo?.takeIf { it.sid == sid }?.let { return it }
+        val tool = org.ed22.web22.core.SiteContext.tool(answer)
         val uid = try { KioskLink.siteToken(this)?.second } catch (e: Exception) { null }.orEmpty()
         if (uid.isNotEmpty()) parentUid = uid
         try { refreshLock(sid) } catch (e: Exception) { }
-        return SiteInfo(sid, name, tool, uid, SystemClock.elapsedRealtime()).also { siteInfo = it }
+        return SiteInfo(sid, name, tool, uid, asked).also { siteInfo = it }
     }
 
     /** window.ed22 for the current child (null = none). Reads the local log and may ask the kiosk: off the main thread. */
