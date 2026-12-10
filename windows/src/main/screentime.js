@@ -6,8 +6,8 @@
  *   students/{sid}.appAccess['org~ed22~web22'] = {package, rules: [{days?, start?, end?, minutesPerDay?}], off?}  the 22 Web App tool
  *
  * Decided by Ed22's own rule code (vendor/edDeviceTime.js, vendor/edRules.js), the same code /me and the tablets use.
- * - Minutes used = active 22 Web time on this computer (see Usage) + today's minutes on the parent's tablets (their
- *   status.deviceTime, what /me compiles into `elsewhere`).
+ * - Minutes used = 22 Web time on this computer (see Usage) + the other devices' minutes in the shared record
+ *   (sharedtime.js; for older tablets that don't write it yet, their status.deviceTime minutes when that is more).
  * - "30 more minutes" = a parent's PIN grant on this computer (like the tablet's PIN grant); the time still counts as used.
  * - The 22 Web App tool: Turned off = blocked; its rules (days, a window, minutes a day) apply; no entry = no extra rule
  *   (the parent installed 22 Web on this computer).
@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const DT = require('./vendor/edDeviceTime');
+const ST = require('./sharedtime');
 const R = require('./vendor/edRules');
 
 const PKG = 'org.ed22.web22';
@@ -46,15 +47,38 @@ function countableMs({ ready, now, last, capMs = 10000 }) {
   return Math.min(now - last, capMs);
 }
 
-/** Active-time chunks per child: {sid: [[fromMs, toMs], ...]} kept 8 days. */
+/**
+ * Active-time chunks per child: {sid: [[fromMs, toMs], ...]} kept 8 days. Also a cache for the shared record (sharedtime.js):
+ * sent = {sid: {date: {tool: {slot: seconds}}}} already written online, shared = {sid: {date: devices}} last read.
+ */
 class Usage {
   constructor(file) {
     this.file = file;
     this.chunks = {};
+    this.sent = {};
+    this.shared = {};
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (j && typeof j.chunks === 'object') this.chunks = j.chunks;
+      if (j && j.sent && typeof j.sent === 'object') this.sent = j.sent;
+      if (j && j.shared && typeof j.shared === 'object') this.shared = j.shared;
     } catch { /* first run */ }
+  }
+
+  /** {tool: {slot: seconds}} this computer counted for sid on the local day of dayStart (22 Web is the whole device here). */
+  slots(sid, dayStart) {
+    const s = ST.slotsOf(this.chunks[sid], dayStart);
+    return Object.keys(s).length ? { [ST.ALL]: s, [ST.WEB22]: s } : null;
+  }
+
+  /** Drop sent/shared days other than the two given dates. */
+  keepDays(dates) {
+    for (const m of [this.sent, this.shared]) {
+      for (const sid of Object.keys(m)) {
+        for (const d of Object.keys(m[sid] || {})) if (!dates.includes(d)) delete m[sid][d];
+        if (!Object.keys(m[sid] || {}).length) delete m[sid];
+      }
+    }
   }
 
   /** Count [now - ms, now) for sid (extends the last chunk when it touches). */
@@ -79,7 +103,9 @@ class Usage {
   save() {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify({ v: 1, chunks: this.chunks }), { mode: 0o600 });
+      const tmp = this.file + '.tmp'; // write whole, then swap: a crash mid-write must not wipe today's usage
+      fs.writeFileSync(tmp, JSON.stringify({ v: 1, chunks: this.chunks, sent: this.sent, shared: this.shared }), { mode: 0o600 });
+      fs.renameSync(tmp, this.file);
     } catch { /* best effort */ }
   }
 }
@@ -90,18 +116,20 @@ const startOfDay = (ms) => { const d = new Date(ms); return new Date(d.getFullYe
  * {allowed, why, left (minutes, Infinity = no limit), next (ms when blocked), warn}
  * why: 'open' | 'ok' | 'extra' (allowed) or 'window' | 'limit' (screen time) | 'app_off' | 'app_rules' (the 22 Web App tool).
  */
-function timeState({ settings, sid, now, usage, elsewhereMinutes = 0, extraUntil = 0 }) {
+function timeState({ settings, sid, now, usage, elsewhereMinutes = 0, extraUntil = 0, others = () => 0 }) {
   const s = settings || settingsOf(null);
   const day = startOfDay(now);
   const here = usage ? usage.minutes(sid, day, now) : 0;
-  const dt = { students: { [sid]: s.deviceTime }, elsewhere: { [sid]: { date: DT.dayKey(now), minutes: elsewhereMinutes } } };
+  // others(tool, from, to) = the other devices' minutes in the shared record; the larger of that and the tablets' old total.
+  const away = Math.max(elsewhereMinutes || 0, others(ST.ALL, day, now) || 0);
+  const dt = { students: { [sid]: s.deviceTime }, elsewhere: { [sid]: { date: DT.dayKey(now), minutes: away } } };
   const d = DT.forStudent(dt, new Date(now), sid, here, extraUntil || null);
   if (!d.allowed) return { allowed: false, why: d.why, left: 0, next: d.next || null, warn: false };
   if (s.app && d.why !== 'extra') {
     if (s.app.off) return { allowed: false, why: 'app_off', left: 0, next: null, warn: false };
     // as /me compiles it for one child: rules [] = one "always" rule
     const entry = { package: PKG, until: null, rules: s.app.rules.length ? s.app.rules : [{}] };
-    const used = (_pkg, _sid, from, to) => (usage ? usage.minutes(sid, from, to) : 0);
+    const used = (_pkg, _sid, from, to) => (usage ? usage.minutes(sid, from, to) : 0) + (others(ST.WEB22, from, to) || 0);
     const a = R.state(entry, new Date(now), sid, used);
     if (!a.allowed) return { allowed: false, why: 'app_rules', left: 0, next: null, warn: false };
     if (a.left < d.left) return { allowed: true, why: d.why, left: a.left, next: null, warn: a.left <= DT.WARN };

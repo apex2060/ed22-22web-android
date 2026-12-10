@@ -233,6 +233,33 @@ class Ed22Client {
     return { ok: false, status: res.status, denied, reason: denied ? 'PERMISSION_DENIED' : 'http_' + res.status };
   }
 
+  /**
+   * Writes only the given leaves of a document (Firestore commit with an update mask: a merge, the doc is created when
+   * missing). paths = arrays of field-name segments; data holds their values. Used for the shared screen-time record.
+   * @returns {{ok:boolean, status:number, denied?:boolean}}
+   */
+  async mergeDoc(idToken, docPath, data, paths) {
+    const name = `projects/${this.projectId}/databases/(default)/documents/${String(docPath).split('/').filter(Boolean).join('/')}`;
+    const { res, body } = await this._json(`${this._docs()}:commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify({ writes: [{ update: { name, fields: fsEncode(data).mapValue.fields }, updateMask: { fieldPaths: paths.map(fieldPath) } }] }),
+    });
+    if (res.ok) return { ok: true, status: res.status };
+    const st = (body && body.error && (body.error.status || body.error.code)) || res.status;
+    return { ok: false, status: res.status, denied: res.status === 401 || res.status === 403 || st === 'PERMISSION_DENIED' };
+  }
+
+  /** A document as plain fields, {} when it does not exist; throws AuthError when it can't be read. */
+  async getDoc(idToken, docPath) {
+    const segs = String(docPath).split('/').filter(Boolean).map(encodeURIComponent).join('/');
+    const { res, body } = await this._json(`${this._docs()}/${segs}`, { headers: { Authorization: `Bearer ${idToken}` } });
+    if (res.status === 404) return {};
+    if (res.status === 401 || res.status === 403) throw new AuthError('Not allowed to read that.', 'denied');
+    if (!res.ok || !body) throw new AuthError('Could not load from Ed22.', 'network');
+    return fsFields(body.fields || {});
+  }
+
   /** Delete a document. 404 counts as done (already gone). Never logs the token. */
   async deleteDoc(idToken, docPath) {
     const segs = String(docPath).split('/').filter(Boolean).map(encodeURIComponent).join('/');
