@@ -79,7 +79,9 @@ class Usage {
   save() {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify({ v: 1, chunks: this.chunks }), { mode: 0o600 });
+      const tmp = this.file + '.tmp'; // write whole, then swap: a crash mid-write must not wipe today's usage
+      fs.writeFileSync(tmp, JSON.stringify({ v: 1, chunks: this.chunks }), { mode: 0o600 });
+      fs.renameSync(tmp, this.file);
     } catch { /* best effort */ }
   }
 }

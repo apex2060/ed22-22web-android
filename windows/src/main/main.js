@@ -838,11 +838,15 @@ async function refreshTimeSettings() {
   const sid = session.studentId;
   const jwt = await idToken();
   const student = await client.getStudentRules(jwt, sid);
-  let tablets = 0;
+  let tablets = null;
   try {
     tablets = tabletMinutes(await client.listTablets(jwt, session.uid), sid, Date.now());
   } catch {
-    /* tablets unknown: count this computer only */
+    /* tablets unknown: keep today's last answer (0 would hand the child the tablet minutes back) */
+  }
+  if (tablets === null) {
+    const p = session.time;
+    tablets = p && p.sid === sid && p.date === dayKeyOf(Date.now()) ? p.tablets : 0;
   }
   if (!ready() || session.studentId !== sid) return;
   session.time = { sid, settings: settingsOf(student), tablets, date: dayKeyOf(Date.now()), at: Date.now() };
@@ -899,7 +903,8 @@ function timeTick() {
   const now = Date.now();
   // Ryan (Dec 9): every moment the app is open with a child chosen counts, whether the window is focused, behind another
   // window or minimized, and whether or not anyone is touching the keyboard (a movie left playing is still use).
-  const ms = countableMs({ ready: ready(), now, last: lastTimeTick });
+  // Not while the Time's Up screen is showing: a PC left on overnight outside the allowed hours must not use up tomorrow's minutes.
+  const ms = countableMs({ ready: ready() && !isTimeUp(ready(), timeNow), now, last: lastTimeTick });
   if (ms > 0) usage.add(session.studentId, now, ms);
   lastTimeTick = now;
   updateTime(now);
