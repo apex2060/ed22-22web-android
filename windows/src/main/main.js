@@ -27,6 +27,8 @@ const { accessOf, ACCESS_TYPES } = require('./policy');
 const F = require('./imagefilter');
 const { ImageGuard, Classifier } = require('./imageguard');
 const crypto = require('crypto');
+const os = require('os');
+const ST = require('./sharedtime');
 const { buildSiteContext, siteReply } = require('./sitecontext');
 const { Updater, statusView, RELEASES_PAGE } = require('./updater');
 const { BookmarkStore, bookmarkCollection, pickImage, normalizeUrl, PAGE_IMAGE_JS } = require('./bookmarks');
@@ -543,7 +545,7 @@ function siteContext() {
   const t = session.time && session.time.sid === sid ? session.time : null;
   let used = null;
   try {
-    used = (usage ? usage.minutes(sid, new Date(new Date(now).toDateString()).getTime(), now) : 0) + (t && t.date === dayKeyOf(now) ? t.tablets || 0 : 0);
+    used = (usage ? usage.minutes(sid, new Date(new Date(now).toDateString()).getTime(), now) : 0) + otherMinutesToday(sid, now);
   } catch { used = null; }
   let historyRows = [];
   try { historyRows = history ? history.query({ studentId: sid, limit: 60 }) : []; } catch { historyRows = []; }
@@ -686,6 +688,7 @@ async function enterBrowser() {
   setGate({ step: 'ready', busy: false, error: '', children: [] });
   updateTime(Date.now());
   refreshTimeSettings().catch((e) => log.append('time_settings_failed', { error: String((e && e.message) || e).slice(0, 120) }));
+  syncShared().catch(() => {});
   setPanel(false);
   if (win && tabs.size === 0) createTab(HOME_URL);
   layout();
@@ -859,7 +862,62 @@ function computeTime(now) {
   const sid = session.studentId;
   const t = session.time && session.time.sid === sid ? session.time : null;
   const extra = (session.extra && Number(session.extra[sid])) || 0;
-  return timeState({ settings: t ? t.settings : null, sid, now, usage, elsewhereMinutes: t && t.date === dayKeyOf(now) ? t.tablets : 0, extraUntil: extra });
+  return timeState({ settings: t ? t.settings : null, sid, now, usage, elsewhereMinutes: t && t.date === dayKeyOf(now) ? t.tablets : 0, extraUntil: extra, others: othersFn(sid) });
+}
+
+// ---------------- shared screen time (one record per child per day for every device; sharedtime.js) ----------------
+
+const sharedKey = () => `win-${installId}`;
+/** (tool, from, to) -> minutes the child's OTHER devices used, from the last read of the shared record. */
+const othersFn = (sid) => (tool, from, to) => (usage ? ST.othersMinutes(usage.shared[sid], sharedKey(), tool, from, to) : 0);
+/** Minutes on other devices today: the shared record, or the tablets' old status.deviceTime total when that is more. */
+function otherMinutesToday(sid, now) {
+  const t = session && session.time && session.time.sid === sid ? session.time : null;
+  return Math.max(t && t.date === dayKeyOf(now) ? t.tablets || 0 : 0, othersFn(sid)(ST.ALL, ST.startOfDay(now), now));
+}
+
+/**
+ * Every 2 minutes (and when a child is chosen): write this computer's minutes per child to the shared record (only the minutes
+ * that changed since the last successful write, so offline time goes out when the internet is back), then read the current
+ * child's record for today and yesterday (overnight 22 Web rules) and recheck.
+ */
+let sharedBusy = false;
+async function syncShared() {
+  if (!ready() || sharedBusy || !usage || !installId) return;
+  sharedBusy = true;
+  try {
+    const now = Date.now();
+    const days = [ST.startOfDay(ST.startOfDay(now) - 1), ST.startOfDay(now)];
+    const dates = days.map(ST.dayKey);
+    const jwt = await idToken();
+    const key = sharedKey();
+    const meta = { platform: 'windows', name: `Windows ${os.hostname()}`.slice(0, 60), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || '' };
+    for (const sid of Object.keys(usage.chunks)) {
+      for (let i = 0; i < days.length; i++) {
+        const date = dates[i];
+        const diff = ST.changed(usage.slots(sid, days[i]), usage.sent[sid] && usage.sent[sid][date]);
+        if (!diff) continue;
+        const paths = [['studentId'], ['date'], ...['platform', 'name', 'tz', 'at'].map((f) => ['devices', key, f])];
+        for (const [tool, slots] of Object.entries(diff)) for (const k of Object.keys(slots)) paths.push(['devices', key, 'use', tool, k]);
+        const r = await client.mergeDoc(jwt, ST.docPath(sid, date), { studentId: sid, date, devices: { [key]: { ...meta, at: now, use: diff } } }, paths);
+        if (!r.ok && !r.denied) return; // offline / server trouble: try again next time
+        // written (or not this parent's child: keep it local and stop retrying)
+        const bySid = (usage.sent[sid] = usage.sent[sid] || {});
+        const day = (bySid[date] = bySid[date] || {});
+        for (const [tool, slots] of Object.entries(diff)) Object.assign((day[tool] = day[tool] || {}), slots);
+      }
+    }
+    const sid = session.studentId;
+    for (const date of dates) {
+      const doc = await client.getDoc(jwt, ST.docPath(sid, date));
+      (usage.shared[sid] = usage.shared[sid] || {})[date] = (doc && typeof doc.devices === 'object' && doc.devices) || {};
+    }
+    usage.keepDays(dates);
+    if (ready()) updateTime(Date.now());
+  } finally {
+    sharedBusy = false;
+    usage.save();
+  }
 }
 
 /** Tabs that were stopped by a time block go back to the page they were on (new time, new day, hours started). */
@@ -910,6 +968,7 @@ function timeTick() {
   updateTime(now);
   if (++timeTicks % 12 === 0) usage.save();
   if (timeTicks % 60 === 0) refreshTimeSettings().catch(() => {}); // settings + tablets every 5 minutes
+  if (timeTicks % 24 === 0) syncShared().catch(() => {}); // the shared record every 2 minutes
 }
 
 // ---------------- picture filter ----------------
@@ -980,7 +1039,7 @@ ipcMain.handle('parent:settings', fromUi(() => {
     access,
     time: {
       allowed: s.allowed !== false, why: s.why || 'open', left: s.left === Infinity ? null : Math.floor(s.left || 0), next: s.next || null,
-      usedHere: used, tablets: t && t.date === dayKeyOf(now) ? Math.round(t.tablets) : 0, loadedAt: t ? t.at : null,
+      usedHere: used, tablets: Math.round(otherMinutesToday(session.studentId, now)), loadedAt: t ? t.at : null,
       extraUntil: (session.extra && session.extra[session.studentId]) || null,
     },
   };

@@ -318,7 +318,7 @@ async function loadSettings() {
   if (r.error) return showParentSection('pin');
   for (const sel of document.querySelectorAll('[data-access]')) sel.value = r.access[sel.dataset.access] || 'allow';
   const t = r.time;
-  const used = `Used today: ${t.usedHere} min on this computer` + (t.tablets ? ` + ${t.tablets} min on tablets` : '') + '.';
+  const used = `Used today: ${t.usedHere} min on this computer` + (t.tablets ? ` + ${t.tablets} min on other devices` : '') + '.';
   const why = { window: 'Outside the allowed hours.', limit: 'The daily limit is used up.', app_off: '22 Web is turned off for this child in Ed22.', app_rules: "22 Web's rules in Ed22 don't allow it right now." };
   let now;
   if (!t.allowed) now = `${why[t.why] || 'Out of time.'}${t.next ? ' Next: ' + whenText(t.next) + '.' : ''}`;
