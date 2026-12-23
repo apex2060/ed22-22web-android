@@ -109,17 +109,23 @@ class CoreTest {
         assertFalse(Policy.downloadBlocked("worksheet.pdf", PolicyConfig()))
     }
 
-    @Test fun trackerCountsAllOpenTimeWithAChild() {
+    @Test fun trackerCountsOnlyForegroundTimeWithAChild() {
         var now = System.currentTimeMillis()
         val dir = tmp(); val log = SecureLog(dir, key, now = { now })
         var active: Tracker.Active? = Tracker.Active("www.youtube.com")
         val tr = Tracker(log, Categorizer(), { active }, now = { now })
-        repeat(12) { now += 5000; tr.tick() }   // 60 s, however idle, in the background or with media playing
+        repeat(12) { now += 5000; tr.tick() }   // 60 s in front, however idle or with media playing
         active = null; repeat(12) { now += 5000; tr.tick() } // no child chosen: nothing counts
         now += 600_000; tr.tick()               // a stalled app (sleep) is capped at three ticks
+        active = Tracker.Active("www.youtube.com")
+        repeat(6) { now += 5000; tr.tick() }    // 30 s more in front
+        now += 2000; tr.foreground(false)       // backgrounded / screen off: the 2 s before count
+        repeat(60) { now += 5000; tr.tick() }   // 5 min in the background: nothing counts
+        tr.foreground(true)
+        repeat(2) { now += 5000; tr.tick() }    // 10 s in front again
         tr.flush()
         val time = mutableListOf<SecureLog.Entry>(); log.scan { e, _ -> if (e.type == "time") time += e }
-        assertEquals(60.0, time.filter { it.data["host"] == "www.youtube.com" }.sumOf { it.data["seconds"].asNum() }, 0.01)
+        assertEquals(102.0, time.filter { it.data["host"] == "www.youtube.com" }.sumOf { it.data["seconds"].asNum() }, 0.01)
     }
 
     @Test fun reporterSendsOnceWithIntegrity() {

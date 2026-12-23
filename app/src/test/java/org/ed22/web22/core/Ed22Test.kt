@@ -123,6 +123,26 @@ class Ed22Test {
         hs.flush(); assertEquals(before, sent.size)
     }
 
+    @Test fun ed22PagesStayOutOfTheDayReport() {
+        val dir = Files.createTempDirectory("hs-ed22").toFile()
+        val log = SecureLog(dir, ByteArray(32) { 3 })
+        val sid = "test-student-1"
+        log.append("visit", mapOf("url" to "https://www.khanacademy.org/", "host" to "www.khanacademy.org", "studentId" to sid))
+        log.append("time", mapOf("host" to "www.khanacademy.org", "seconds" to 120.0, "studentId" to sid))
+        log.append("visit", mapOf("url" to "https://us.ed22.org/mobile", "host" to "us.ed22.org", "studentId" to sid))
+        log.append("visit", mapOf("url" to "https://ed22.org/", "host" to "ED22.org", "studentId" to sid))
+        log.append("time", mapOf("host" to "us.ed22.org", "seconds" to 300.0, "studentId" to sid))
+        log.append("visit", mapOf("url" to "https://noted22.org/", "host" to "noted22.org", "studentId" to sid))
+        val doc = HistorySync.buildDay(log.readSegment(log.localDate(System.currentTimeMillis())), sid, log.localDate(System.currentTimeMillis()), "dev1", ZoneId.systemDefault())!!
+        @Suppress("UNCHECKED_CAST") val web = doc["web"] as Map<String, Any?>
+        assertEquals(120L, web["activeSeconds"])
+        assertEquals(2L, web["pageViews"])
+        assertFalse(Json.encode(web).contains("ed22.org/mobile"))
+        assertTrue(Json.encode(web["sites"]).contains("noted22.org"))
+        assertTrue(HistorySync.ed22Host("ed22.org")); assertTrue(HistorySync.ed22Host("a.b.ed22.org"))
+        assertFalse(HistorySync.ed22Host("noted22.org")); assertFalse(HistorySync.ed22Host("ed22.org.example.com"))
+    }
+
     @Test fun filterCheckStatusAndInstallId() {
         assertEquals("ok", FilterCheck.result(200)); assertEquals("ok", FilterCheck.result(201))
         assertEquals("error", FilterCheck.result(401)); assertEquals("error", FilterCheck.result(429))

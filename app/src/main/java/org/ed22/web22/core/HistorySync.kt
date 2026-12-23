@@ -57,11 +57,14 @@ class HistorySync(
         /** The day as JSON for the kiosk (`at` as an ISO-8601 string; the kiosk turns it back into a timestamp). */
         fun toWire(doc: Map<String, Any?>): String = Json.encode(doc.mapValues { (k, v) -> if (k == "at" && v is Instant) v.toString() else v })
         fun path(studentId: String, date: String) = "students/$studentId/team/portfolio/activity/${docId(date)}"
+        /** ed22.org pages are not browsing (Linux 0.3.6): left out of the day; the kiosk's screen time still counts them. */
+        fun ed22Host(h: String?) = Regex("(^|\\.)ed22\\.org$", RegexOption.IGNORE_CASE).containsMatchIn(h.orEmpty())
+
         fun minutes(sec: Double) = when { sec <= 0 -> 0L; sec < 60 -> 1L; else -> Math.round(sec / 60) }
 
         /** The activity-v1 document for one student and day, or null when there was no activity. */
         fun buildDay(entries: List<SecureLog.Entry>, studentId: String, date: String, deviceId: String, zone: ZoneId): Map<String, Any?>? {
-            val mine = entries.filter { it.data["studentId"] == studentId }
+            val mine = entries.filter { it.data["studentId"] == studentId && !ed22Host(it.data["host"] as? String) }
             val visits = mine.filter { it.type == "visit" }.sortedByDescending { it.ts }
             val blocked = mine.count { it.type == "blocked" }
             class S(val host: String, var category: String, var sec: Double = 0.0, var visits: Int = 0)

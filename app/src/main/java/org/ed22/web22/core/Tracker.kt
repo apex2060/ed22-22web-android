@@ -1,9 +1,9 @@
 package org.ed22.web22.core
 
 /**
- * Open-time measurement (Ryan, Dec 9, same as Windows). Every moment the app is open with a child chosen counts: foreground or
- * background, screen idle or not, media playing or not (a movie left playing is use). [getActive] returns null when no child is
- * chosen or there is no page, and nothing counts then; a closed app doesn't tick. Gaps over three ticks (sleep) are capped.
+ * Foreground-time measurement (Ryan, Dec 23 2026: only active foreground time counts). Time counts while 22 Web is in front
+ * ([foreground]) with a child chosen; nothing counts while it is backgrounded or the screen is off. [getActive] returns null when
+ * no child is chosen or there is no page, and nothing counts then. Gaps over three ticks (sleep) are capped.
  * Buffered in memory and flushed to the SecureLog each minute and on pause.
  */
 class Tracker(
@@ -23,6 +23,14 @@ class Tracker(
     private var lastTick = now()
     private var lastFlush = now()
     private var day = log.localDate(now())
+    private var foreground = true
+
+    /** MainActivity onResume (true) / onPause (false): the time up to the change is counted as before it. */
+    @Synchronized
+    fun foreground(on: Boolean) {
+        tick()
+        foreground = on
+    }
 
     @Synchronized
     fun tick() {
@@ -31,7 +39,7 @@ class Tracker(
         lastTick = t
         val today = log.localDate(t)
         if (today != day) { flush(); day = today }
-        val a = getActive()
+        val a = if (foreground) getActive() else null
         if (a != null && a.host.isNotEmpty()) pending[a.host] = (pending[a.host] ?: 0.0) + dt
         if (t - lastFlush >= flushMs) flush()
     }

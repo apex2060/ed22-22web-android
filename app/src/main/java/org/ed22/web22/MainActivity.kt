@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity() {
             checkGate()
             // every minute: who is using the tablet (kiosk); every 30 s while time is up, so new time opens 22 Web again soon
             if (++ticks % 12 == 0 || (timeUp.visibility == View.VISIBLE && ticks % 6 == 0)) refreshChild()
+            if (ticks % 36 == 0) HistorySyncWorker.kick(this@MainActivity) // report every 3 min while in front (WorkManager's periodic minimum is 15 min)
             handler.postDelayed(this, 5_000)
         }
     }
@@ -497,6 +498,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        tracker.foreground(true)
         app.refreshConfig()
         refreshChild()
         io.execute {
@@ -511,9 +513,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        // The ticker keeps running in the background: open time counts (Tracker) and the time limit is enforced.
-        tracker.tick()
+        // Backgrounded or screen off: no time counts until 22 Web is in front again.
+        tracker.foreground(false)
         tracker.flush()
+        handler.removeCallbacks(ticker)
         HistorySyncWorker.kick(this)
         guard?.stop()
         web.onPause()
