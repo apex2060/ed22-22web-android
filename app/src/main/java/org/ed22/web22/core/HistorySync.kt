@@ -97,9 +97,34 @@ class HistorySync(
                     "date" to date, "deviceId" to dev, "platform" to "android",
                     "activeSeconds" to Math.round(active), "pageViews" to pages.toLong(), "blocked" to blocked.toLong(),
                     "sites" to siteList,
-                    "visits" to visits.take(MAX_VISITS).map {
-                        mapOf("at" to Instant.ofEpochMilli(it.ts).toString(), "url" to (it.data["url"] as? String ?: ""),
-                            "title" to (it.data["title"] as? String ?: ""), "host" to (it.data["host"] as? String ?: ""), "kind" to "visit")
+                    "visits" to run {
+                        val shown = visits.take(MAX_VISITS)
+                        val asc = shown.asReversed()
+                        val byVisit = Array(asc.size) { LinkedHashMap<String, Map<String, Any?>>() }
+                        for (s in mine.filter { it.type == "snap" }.sortedBy { it.ts }) {
+                            val id = s.data["id"] as? String ?: continue
+                            val kind = s.data["kind"] as? String ?: continue
+                            val url = s.data["url"] as? String ?: continue
+                            if (!SnapStore.validId(id) || kind !in SnapStore.KINDS) continue
+                            var idx = -1
+                            for (i in asc.indices) {
+                                if (asc[i].ts <= s.ts) idx = i else break
+                            }
+                            while (idx >= 0 && (asc[idx].data["url"] as? String) != url) idx--
+                            if (idx >= 0 && (byVisit[idx].size < SnapStore.MAX_SNAPS_PER_VISIT || kind in byVisit[idx])) {
+                                byVisit[idx][kind] = mapOf("id" to id, "kind" to kind, "at" to Instant.ofEpochMilli(s.ts).toString())
+                            }
+                        }
+                        shown.mapIndexed { idx, v ->
+                            val snaps = byVisit[asc.size - 1 - idx].values.toList()
+                            linkedMapOf<String, Any?>(
+                                "at" to Instant.ofEpochMilli(v.ts).toString(),
+                                "url" to (v.data["url"] as? String ?: ""),
+                                "title" to (v.data["title"] as? String ?: ""),
+                                "host" to (v.data["host"] as? String ?: ""),
+                                "kind" to "visit",
+                            ).apply { if (snaps.isNotEmpty()) put("snaps", snaps) }
+                        }
                     },
                 ),
             )

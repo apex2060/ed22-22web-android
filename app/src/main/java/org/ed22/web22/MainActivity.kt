@@ -45,6 +45,7 @@ import org.ed22.web22.core.Bookmarks
 import org.ed22.web22.core.Json
 import org.ed22.web22.core.Policy
 import org.ed22.web22.core.SiteContext
+import org.ed22.web22.core.SnapStore
 import org.ed22.web22.core.Tracker
 import org.ed22.web22.core.asMap
 import org.ed22.web22.core.asNum
@@ -73,11 +74,25 @@ class MainActivity : AppCompatActivity() {
     private val siteRefresh = Runnable { refreshSite() }
     /** Apple touch icon URL for the current page, used when it has no og:image. */
     private var touchIcon = ""
+    private var resumed = false
+    private var snapUrl = ""
+    private var snapActiveMs = 0L
+    private var snap5mDone = false
+    private var lastSnapUrl = ""
+    private var lastSnapAt = 0L
+    private var loadedSnapRunnable: Runnable? = null
 
     private var ticks = 0
     private val ticker = object : Runnable {
         override fun run() {
             tracker.tick()
+            if (resumed && snapUrl.isNotEmpty() && !snap5mDone && currentUrl == snapUrl && cover.visibility != View.VISIBLE && timeUp.visibility != View.VISIBLE) {
+                snapActiveMs += 5_000L
+                if (snapActiveMs >= SnapStore.FIVE_MIN_MS) {
+                    snap5mDone = true
+                    takeSnap(snapUrl, "5m")
+                }
+            }
             checkGate()
             // every minute: who is using the tablet (kiosk); every 30 s while time is up, so new time opens 22 Web again soon
             if (++ticks % 12 == 0 || (timeUp.visibility == View.VISIBLE && ticks % 6 == 0)) refreshChild()
@@ -167,7 +182,7 @@ class MainActivity : AppCompatActivity() {
             if (timeUp.visibility == View.VISIBLE) moveTaskToBack(true)
             else if (address.hasFocus()) blurAddress()
             else if (cover.visibility == View.VISIBLE) { guard?.hideCover(); if (web.canGoBack()) web.goBack() }
-            else if (web.canGoBack()) web.goBack()
+            else if (web.canGoBack()) { captureExitSnap(); web.goBack() }
             else moveTaskToBack(true)
         }
 
@@ -198,6 +213,7 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val url = request.url.toString()
+                if (url != currentUrl) captureExitSnap()
                 Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { onBlocked(url, it); return true }
                 if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { view.loadUrl(it); return true }
                 if (app.config.ed22Headless && request.method == "GET") Policy.withHeadless(url).takeIf { it != url }?.let { view.loadUrl(it); return true }
@@ -212,6 +228,7 @@ class MainActivity : AppCompatActivity() {
                 if (url == null) return
                 Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { view.stopLoading(); onBlocked(url, it); return }
                 currentUrl = url
+                resetSnapPage(url)
                 guard?.onNavigation()
                 updateAddress(url)
                 // Old WebViews without document-start scripts: set window.ed22 as early as we can.
@@ -228,6 +245,12 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 guard?.scanSoon()
                 if (url != null && Policy.isEd22Page(url)) injectSiteAuth(url)
+                cancelLoadedSnap()
+                if (url != null && SnapStore.canCaptureUrl(url)) {
+                    val r = Runnable { if (resumed && currentUrl == url) takeSnap(url, "loaded") }
+                    loadedSnapRunnable = r
+                    handler.postDelayed(r, SnapStore.SETTLE_MS)
+                }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
@@ -344,6 +367,7 @@ class MainActivity : AppCompatActivity() {
         Policy.blockReason(url, app.config.policy, app.categorizer, app.gate())?.let { onBlocked(url, it); return }
         if (app.config.enforceSafeSearch) Policy.safeSearchRedirect(url)?.let { url = it }
         if (app.config.ed22Headless) url = Policy.withHeadless(url)
+        if (url != currentUrl) captureExitSnap()
         if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url)) web.loadUrl(url, mapOf("YouTube-Restrict" to app.config.youtubeRestrict))
         else web.loadUrl(url)
     }
@@ -496,8 +520,39 @@ class MainActivity : AppCompatActivity() {
         intent.data?.toString()?.let { load(it) }
     }
 
+    private fun cancelLoadedSnap() {
+        loadedSnapRunnable?.let { handler.removeCallbacks(it) }
+        loadedSnapRunnable = null
+    }
+
+    private fun resetSnapPage(url: String) {
+        cancelLoadedSnap()
+        if (url != snapUrl) {
+            snapUrl = url
+            snapActiveMs = 0L
+            snap5mDone = false
+        }
+    }
+
+    private fun takeSnap(url: String, kind: String) {
+        if (cover.visibility == View.VISIBLE || timeUp.visibility == View.VISIBLE) return
+        if (PageSnapper.capture(web, app, io, url, kind, app.studentId)) {
+            lastSnapUrl = url
+            lastSnapAt = System.currentTimeMillis()
+        }
+    }
+
+    private fun captureExitSnap() {
+        cancelLoadedSnap()
+        val url = currentUrl
+        if (!SnapStore.canCaptureUrl(url)) return
+        if (SnapStore.shouldSkipExit(lastSnapUrl, lastSnapAt, url, System.currentTimeMillis())) return
+        takeSnap(url, "exit")
+    }
+
     override fun onResume() {
         super.onResume()
+        resumed = true
         tracker.foreground(true)
         app.refreshConfig()
         refreshChild()
@@ -513,6 +568,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        captureExitSnap()
+        resumed = false
         // Backgrounded or screen off: no time counts until 22 Web is in front again.
         tracker.foreground(false)
         tracker.flush()

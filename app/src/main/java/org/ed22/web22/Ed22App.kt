@@ -3,6 +3,7 @@ package org.ed22.web22
 import android.app.Application
 import android.os.Build
 import android.os.SystemClock
+import android.webkit.WebView
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -17,6 +18,7 @@ import org.ed22.web22.core.FilterRateLimiter
 import org.ed22.web22.core.ReportConfig
 import org.ed22.web22.core.Reporter
 import org.ed22.web22.core.SecureLog
+import org.ed22.web22.core.SnapStore
 
 class Ed22App : Application() {
     lateinit var config: AppConfig
@@ -33,6 +35,8 @@ class Ed22App : Application() {
         private set
     lateinit var bookmarks: org.ed22.web22.core.BookmarkStore
         private set
+    lateinit var snaps: SnapStore
+        private set
     /** Parent uid from the kiosk site token, once we have seen it. */
     @Volatile var parentUid: String = ""
         private set
@@ -46,6 +50,8 @@ class Ed22App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        WebView.enableSlowWholeDocumentDraw()
+        snaps = SnapStore(File(filesDir, "snapshots")).also { it.prune() }
         config = AppConfig.load(this)
         categorizer = Categorizer(config.categoryOverrides)
 

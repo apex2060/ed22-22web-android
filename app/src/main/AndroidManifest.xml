@@ -48,5 +48,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Cert-pinned local snapshot provider for the Little Explorer kiosk (org.ed22.kiosk + pinned cert). -->
+        <provider
+            android:name=".SnapProvider"
+            android:authorities="org.ed22.web22.snapshots"
+            android:exported="true" />
     </application>
 </manifest>
