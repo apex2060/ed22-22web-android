@@ -1,0 +1,299 @@
+package org.ed22.web22
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.webkit.WebView
+import java.io.ByteArrayOutputStream
+import java.lang.ref.WeakReference
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.ed22.web22.core.Policy
+import org.ed22.web22.core.StreamPlan
+
+/**
+ * 1–2 fps viewport-only .webp live streamer over atfiliate-realtime WebSocket.
+ * Captures ONLY 22 Web's own WebView viewport (zero MediaProjection / extra permissions).
+ */
+class LiveStreamer(private val app: Ed22App) {
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "web22-stream").apply { isDaemon = true } }
+    private val http = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+    private val genSeq = AtomicInteger(0)
+    private val frameSeq = AtomicInteger(0)
+
+    private var webRef: WeakReference<WebView>? = null
+    private var urlProvider: (() -> String)? = null
+    @Volatile private var foreground = false
+
+    private var ws: WebSocket? = null
+    private var channel: String = ""
+    private var selfUid: String = ""
+    private var joined = false
+    private var activeGen = 0
+    private var session: StreamPlan.StreamSession? = null
+    private val deduper = StreamPlan.FrameDeduper()
+
+    private val captureTick = Runnable { captureOnce() }
+
+    fun onActivityResumed(web: WebView, currentUrl: () -> String) {
+        main.post {
+            webRef = WeakReference(web)
+            urlProvider = currentUrl
+            foreground = true
+            if (joined && activeGen > 0) {
+                deduper.reset()
+                sendStatus("resumed", "", cleanCurrentUrl())
+                scheduleNext(150L)
+            }
+        }
+    }
+
+    fun onActivityPaused() {
+        main.post {
+            foreground = false
+            main.removeCallbacks(captureTick)
+            if (joined && activeGen > 0) {
+                sendStatus("paused", "background", cleanCurrentUrl())
+            }
+        }
+    }
+
+    fun onActivityDestroyed(web: WebView) {
+        main.post {
+            if (webRef?.get() === web) {
+                webRef = null
+                urlProvider = null
+                foreground = false
+                main.removeCallbacks(captureTick)
+            }
+        }
+    }
+
+    fun start(wsUrl: String, ticket: String, ch: String, origin: String): Boolean {
+        if (!StreamPlan.validStart(wsUrl, ticket, ch, origin)) return false
+        main.post {
+            stopInternal("replaced", sendEnded = false)
+            val gen = genSeq.incrementAndGet()
+            activeGen = gen
+            channel = ch
+            selfUid = ""
+            joined = false
+            deduper.reset()
+            session = StreamPlan.StreamSession(System.currentTimeMillis())
+
+            val req = Request.Builder()
+                .url(wsUrl)
+                .header("Origin", origin)
+                .build()
+            ws = http.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (gen != activeGen) { webSocket.close(1000, "stale"); return }
+                    webSocket.send(StreamPlan.authWire(ticket))
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    main.post {
+                        if (gen != activeGen) return@post
+                        handleServerMessage(webSocket, text)
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    main.post { if (gen == activeGen) stopInternal("ws_closed", sendEnded = false) }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    main.post { if (gen == activeGen) stopInternal("ws_error", sendEnded = false) }
+                }
+            })
+            // Guard against hanging before joined/viewer arrives
+            scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
+        }
+        return true
+    }
+
+    fun stop(reason: String = "stopped") {
+        main.post { stopInternal(reason, sendEnded = true) }
+    }
+
+    private fun handleServerMessage(webSocket: WebSocket, text: String) {
+        when (val ev = StreamPlan.parseServerFrame(text, selfUid)) {
+            is StreamPlan.ServerEvent.Ready -> {
+                selfUid = ev.uid
+                webSocket.send(StreamPlan.joinWire(channel))
+            }
+            is StreamPlan.ServerEvent.Joined -> {
+                selfUid = ev.selfUid
+                joined = true
+                val stopWhy = session?.onViewers(ev.otherViewers)
+                if (stopWhy != null) {
+                    stopInternal(stopWhy, sendEnded = true)
+                    return
+                }
+                if (foreground) {
+                    sendStatus("resumed", "", cleanCurrentUrl())
+                    scheduleNext(100L)
+                } else {
+                    sendStatus("paused", "background", cleanCurrentUrl())
+                }
+            }
+            is StreamPlan.ServerEvent.Presence -> {
+                val stopWhy = session?.onViewers(ev.otherViewers)
+                if (stopWhy != null) stopInternal(stopWhy, sendEnded = true)
+            }
+            StreamPlan.ServerEvent.StopRequested -> stopInternal("viewer_stop", sendEnded = true)
+            is StreamPlan.ServerEvent.Error -> {
+                if (ev.code == "unauthorized" || ev.code == "forbidden" || ev.code == "expired") {
+                    stopInternal(ev.code, sendEnded = false)
+                }
+            }
+            StreamPlan.ServerEvent.Ignore -> Unit
+        }
+    }
+
+    private fun scheduleNext(delayMs: Long) {
+        main.removeCallbacks(captureTick)
+        if (activeGen > 0) main.postDelayed(captureTick, delayMs)
+    }
+
+    private fun captureOnce() {
+        val gen = activeGen
+        val sock = ws ?: return
+        val sess = session ?: return
+        val now = System.currentTimeMillis()
+        val timeoutWhy = sess.checkTimeout(now)
+        if (timeoutWhy != null) {
+            stopInternal(timeoutWhy, sendEnded = true)
+            return
+        }
+        if (!joined || !foreground) {
+            scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
+            return
+        }
+        val web = webRef?.get()
+        if (web == null || web.width <= 0 || web.height <= 0) {
+            scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
+            return
+        }
+        val viewW = web.width
+        val viewH = web.height
+        val scale = if (viewW > StreamPlan.TARGET_W) StreamPlan.TARGET_W.toFloat() / viewW else 1f
+        val outW = (viewW * scale).toInt().coerceAtLeast(1)
+        val outH = (viewH * scale).toInt().coerceAtLeast(1)
+
+        val bmp = try {
+            Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+        } catch (_: OutOfMemoryError) {
+            scheduleNext(StreamPlan.FRAME_INTERVAL_MS * 2)
+            return
+        }
+        try {
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.WHITE)
+            canvas.scale(scale, scale)
+            canvas.translate(-web.scrollX.toFloat(), -web.scrollY.toFloat())
+            web.draw(canvas)
+        } catch (_: Exception) {
+            bmp.recycle()
+            scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
+            return
+        }
+
+        val cleanUrl = cleanCurrentUrl()
+        val ch = channel
+        val fid = frameSeq.incrementAndGet()
+        worker.execute {
+            var nextMs = StreamPlan.FRAME_INTERVAL_MS
+            try {
+                if (gen != activeGen) return@execute
+                val bytes = encodeViewportWebp(bmp) ?: return@execute
+                if (deduper.isDuplicate(bytes, cleanUrl)) return@execute
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val chunks = StreamPlan.chunkFrame(fid, b64, cleanUrl, outW, outH, System.currentTimeMillis())
+                for (chunk in chunks) {
+                    if (gen != activeGen) return@execute
+                    sock.send(StreamPlan.eventWire(ch, chunk))
+                }
+                nextMs = StreamPlan.nextDelayMs(chunks.size)
+            } finally {
+                bmp.recycle()
+                main.post { if (gen == activeGen) scheduleNext(nextMs) }
+            }
+        }
+    }
+
+    private fun encodeViewportWebp(bmp: Bitmap): ByteArray? {
+        val fmt = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY
+        else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+        val out = ByteArrayOutputStream()
+        for (q in intArrayOf(58, 42, 28)) {
+            out.reset()
+            if (!bmp.compress(fmt, q, out)) return null
+            if (out.size() <= StreamPlan.MAX_FRAME_BYTES) return out.toByteArray()
+        }
+        if (bmp.width > StreamPlan.FALLBACK_W) {
+            val h = (bmp.height * (StreamPlan.FALLBACK_W.toFloat() / bmp.width)).toInt().coerceAtLeast(1)
+            val small = Bitmap.createScaledBitmap(bmp, StreamPlan.FALLBACK_W, h, true)
+            try {
+                out.reset()
+                if (small.compress(fmt, 28, out) && out.size() <= StreamPlan.MAX_FRAME_BYTES) {
+                    return out.toByteArray()
+                }
+            } finally {
+                small.recycle()
+            }
+        }
+        return null
+    }
+
+    private fun sendStatus(state: String, reason: String, url: String) {
+        val sock = ws ?: return
+        if (!joined || channel.isEmpty()) return
+        sock.send(StreamPlan.eventWire(channel, StreamPlan.statusData(state, reason, url, System.currentTimeMillis())))
+    }
+
+    private fun cleanCurrentUrl(): String {
+        val raw = urlProvider?.invoke().orEmpty()
+        return if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
+            Policy.sanitizeForLog(raw, app.config.logFullUrl)
+        } else ""
+    }
+
+    private fun stopInternal(reason: String, sendEnded: Boolean) {
+        main.removeCallbacks(captureTick)
+        val sock = ws
+        val ch = channel
+        val wasJoined = joined
+        activeGen = 0
+        joined = false
+        ws = null
+        channel = ""
+        selfUid = ""
+        session = null
+        deduper.reset()
+        if (sock != null) {
+            if (sendEnded && wasJoined && ch.isNotEmpty()) {
+                runCatching {
+                    sock.send(StreamPlan.eventWire(ch, StreamPlan.statusData("ended", reason, "", System.currentTimeMillis())))
+                    sock.send(StreamPlan.leaveWire(ch))
+                }
+            }
+            runCatching { sock.close(1000, reason.take(60)) }
+        }
+    }
+}

@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.util.Base64
 import java.io.File
 import org.ed22.web22.core.SnapStore
+import org.ed22.web22.core.StreamPlan
 
 /**
  * Cert-pinned ContentProvider (`content://org.ed22.web22.snapshots`) so the Little Explorer kiosk
@@ -31,16 +32,35 @@ class SnapProvider : ContentProvider() {
         }
         val token = Binder.clearCallingIdentity()
         try {
-            if (method != SnapStore.M_GET_SNAP) return null
-            val snapId = extras?.getString("snapId")
-            if (!SnapStore.validId(snapId)) return fail("bad_id")
-            val store = (ctx.applicationContext as? Ed22App)?.snaps ?: SnapStore(File(ctx.filesDir, "snapshots"))
-            val bytes = store.read(snapId!!) ?: return fail("not_found")
-            return Bundle().apply {
-                putBoolean("ok", true)
-                putString("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                putString("mime", "image/webp")
-                putInt("bytes", bytes.size)
+            val app = ctx.applicationContext as? Ed22App
+            return when (method) {
+                SnapStore.M_GET_SNAP -> {
+                    val snapId = extras?.getString("snapId")
+                    if (!SnapStore.validId(snapId)) return fail("bad_id")
+                    val store = app?.snaps ?: SnapStore(File(ctx.filesDir, "snapshots"))
+                    val bytes = store.read(snapId!!) ?: return fail("not_found")
+                    Bundle().apply {
+                        putBoolean("ok", true)
+                        putString("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        putString("mime", "image/webp")
+                        putInt("bytes", bytes.size)
+                    }
+                }
+                StreamPlan.M_START_STREAM -> {
+                    if (app == null) return fail("no_app")
+                    val wsUrl = extras?.getString("wsUrl")
+                    val ticket = extras?.getString("ticket")
+                    val channel = extras?.getString("channel")
+                    val origin = extras?.getString("origin")
+                    if (!StreamPlan.validStart(wsUrl, ticket, channel, origin)) return fail("bad_args")
+                    val started = app.streamer.start(wsUrl!!, ticket!!, channel!!, origin!!)
+                    if (started) Bundle().apply { putBoolean("ok", true) } else fail("start_failed")
+                }
+                StreamPlan.M_STOP_STREAM -> {
+                    app?.streamer?.stop("kiosk_stop")
+                    Bundle().apply { putBoolean("ok", true) }
+                }
+                else -> null
             }
         } finally {
             Binder.restoreCallingIdentity(token)

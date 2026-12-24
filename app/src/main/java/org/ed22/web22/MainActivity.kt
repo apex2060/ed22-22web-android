@@ -565,6 +565,7 @@ class MainActivity : AppCompatActivity() {
         checkGate()
         guard?.start()
         web.onResume()
+        app.streamer.onActivityResumed(web) { currentUrl }
     }
 
     override fun onPause() {
@@ -575,6 +576,7 @@ class MainActivity : AppCompatActivity() {
         tracker.flush()
         handler.removeCallbacks(ticker)
         HistorySyncWorker.kick(this)
+        app.streamer.onActivityPaused()
         guard?.stop()
         web.onPause()
         super.onPause()
@@ -589,6 +591,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(siteRefresh)
         io.shutdownNow()
+        app.streamer.onActivityDestroyed(web)
         guard?.shutdown()
         if (isFinishing) app.log.append("app_stop", emptyMap())
         web.destroy()

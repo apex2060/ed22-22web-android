@@ -37,6 +37,8 @@ class Ed22App : Application() {
         private set
     lateinit var snaps: SnapStore
         private set
+    lateinit var streamer: LiveStreamer
+        private set
     /** Parent uid from the kiosk site token, once we have seen it. */
     @Volatile var parentUid: String = ""
         private set
@@ -52,6 +54,7 @@ class Ed22App : Application() {
         super.onCreate()
         WebView.enableSlowWholeDocumentDraw()
         snaps = SnapStore(File(filesDir, "snapshots")).also { it.prune() }
+        streamer = LiveStreamer(this)
         config = AppConfig.load(this)
         categorizer = Categorizer(config.categoryOverrides)
 
