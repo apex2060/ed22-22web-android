@@ -116,4 +116,31 @@ class SnapStoreTest {
         assertEquals(listOf("loaded", "5m", "exit"), snaps.map { it["kind"] })
         assertEquals(listOf("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"), snaps.map { it["id"] })
     }
+
+    @Test
+    fun auditStoreSavesByDHashAndPrunesByMaxFiles() {
+        val dir = kotlin.io.path.createTempDirectory("flag_audit_test").toFile()
+        try {
+            var now = 1_700_000_000_000L
+            val store = SnapStore(dir, maxBytes = 10_000_000L, maxSingleBytes = SnapStore.AUDIT_MAX_SINGLE_BYTES, maxFiles = 2) { now }
+            val h1 = "0123456789abcdef"
+            val h2 = "fedcba9876543210"
+            val h3 = "1122334455667788"
+            assertTrue(store.save(h1, byteArrayOf(1, 2, 3), now))
+            now += 1000L
+            assertTrue(store.save(h2, byteArrayOf(4, 5, 6), now))
+            now += 1000L
+            assertTrue(store.save(h3, byteArrayOf(7, 8, 9), now))
+            // Oldest (h1) evicted to satisfy maxFiles = 2
+            assertNull(store.read(h1, now))
+            assertEquals(3, store.read(h2, now)?.size)
+            assertEquals(3, store.read(h3, now)?.size)
+            // After 3-day TTL, expired entries return null and are removed
+            val afterTtl = now + SnapStore.TTL_MS + 1_000L
+            assertNull(store.read(h2, afterTtl))
+            assertNull(store.read(h3, afterTtl))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

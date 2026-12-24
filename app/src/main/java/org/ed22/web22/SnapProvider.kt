@@ -60,6 +60,17 @@ class SnapProvider : ContentProvider() {
                     app?.streamer?.stop("kiosk_stop")
                     Bundle().apply { putBoolean("ok", true) }
                 }
+                StreamPlan.M_STREAM_AUDIT -> {
+                    if (app == null) return fail("no_app")
+                    val auditId = extras?.getString("auditId")
+                    val wsUrl = extras?.getString("wsUrl")
+                    val ticket = extras?.getString("ticket")
+                    val channel = extras?.getString("channel")
+                    val origin = extras?.getString("origin")
+                    if (!SnapStore.validId(auditId) || !StreamPlan.validStart(wsUrl, ticket, channel, origin)) return fail("bad_args")
+                    val started = app.streamer.sendAuditImage(auditId!!, wsUrl!!, ticket!!, channel!!, origin!!)
+                    if (started) Bundle().apply { putBoolean("ok", true) } else fail("start_failed")
+                }
                 else -> null
             }
         } finally {

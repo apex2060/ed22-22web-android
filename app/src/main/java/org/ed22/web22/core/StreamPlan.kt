@@ -10,6 +10,7 @@ import java.security.MessageDigest
 object StreamPlan {
     const val M_START_STREAM = "startStream"
     const val M_STOP_STREAM = "stopStream"
+    const val M_STREAM_AUDIT = "streamAudit"
 
     const val TARGET_W = 480
     const val FALLBACK_W = 360
@@ -21,6 +22,8 @@ object StreamPlan {
     const val MAX_DURATION_MS = 10 * 60_000L  // 10-minute safety cap
     const val WAIT_VIEWER_MS = 20_000L        // stop if no parent joins within 20 s
     const val MAX_URL_CHARS = 240
+    const val AUDIT_BURST = 20
+    const val AUDIT_CHUNK_DELAY_MS = 60L
 
     private val CHANNEL_RE = Regex("^[a-z0-9]+:generic:web22_[A-Za-z0-9_-]{6,80}$")
 
@@ -70,6 +73,41 @@ object StreamPlan {
         return out
     }
 
+    /** Delay before sending audit chunk [chunkIndex] so large images stay safely under 20 msg/s (burst 40). */
+    fun auditChunkDelayMs(chunkIndex: Int): Long =
+        if (chunkIndex < AUDIT_BURST) 0L else (chunkIndex - AUDIT_BURST + 1).toLong() * AUDIT_CHUNK_DELAY_MS
+
+    /** Builds the `event` data maps for one base64-encoded flagged audit image, each serialized <= [MAX_EVENT_BYTES]. */
+    fun chunkAudit(
+        auditId: String,
+        base64: String,
+        mime: String = "image/webp",
+        maxChunkChars: Int = MAX_CHUNK_CHARS,
+    ): List<Map<String, Any>> {
+        if (!SnapStore.validId(auditId) || base64.isEmpty()) return emptyList()
+        val total = (base64.length + maxChunkChars - 1) / maxChunkChars
+        val out = ArrayList<Map<String, Any>>(total)
+        for (i in 0 until total) {
+            val start = i * maxChunkChars
+            val end = minOf(base64.length, start + maxChunkChars)
+            val m = LinkedHashMap<String, Any>()
+            m["k"] = "ac"
+            m["id"] = auditId
+            m["i"] = i
+            m["n"] = total
+            m["d"] = base64.substring(start, end)
+            if (i == 0) m["mime"] = mime
+            out.add(m)
+        }
+        return out
+    }
+
+    fun auditErrData(auditId: String, error: String): Map<String, Any> = mapOf(
+        "k" to "ae",
+        "id" to auditId,
+        "err" to error,
+    )
+
     fun statusData(state: String, reason: String = "", url: String = "", ts: Long): Map<String, Any> {
         val m = LinkedHashMap<String, Any>()
         m["k"] = "s"
@@ -99,6 +137,7 @@ object StreamPlan {
         data class Joined(val selfUid: String, val otherViewers: Int) : ServerEvent()
         data class Presence(val otherViewers: Int) : ServerEvent()
         object StopRequested : ServerEvent()
+        data class AuditAck(val id: String) : ServerEvent()
         data class Error(val code: String, val message: String) : ServerEvent()
         object Ignore : ServerEvent()
     }
@@ -116,7 +155,11 @@ object StreamPlan {
             "presence" -> ServerEvent.Presence(countOthers(obj["presence"] as? List<Any?>, selfUid))
             "msg" -> {
                 val data = obj["data"] as? Map<String, Any?>
-                if (data?.get("k") == "stop") ServerEvent.StopRequested else ServerEvent.Ignore
+                when (data?.get("k")) {
+                    "stop" -> ServerEvent.StopRequested
+                    "ack" -> ServerEvent.AuditAck((data["id"] as? String).orEmpty())
+                    else -> ServerEvent.Ignore
+                }
             }
             "error" -> ServerEvent.Error(
                 (obj["code"] as? String).orEmpty(),

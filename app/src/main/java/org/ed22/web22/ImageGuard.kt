@@ -3,17 +3,20 @@ package org.ed22.web22
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import android.view.PixelCopy
 import android.view.View
 import android.webkit.WebView
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import org.ed22.web22.core.ImageFilter
 import org.ed22.web22.core.Json
 import org.ed22.web22.core.FilterUrls
 import org.ed22.web22.core.Policy
+import org.ed22.web22.core.SnapStore
 import org.ed22.web22.core.asMap
 import org.ed22.web22.core.asNum
 
@@ -27,8 +30,9 @@ import org.ed22.web22.core.asNum
  *  4. blurs explicit elements (or covers the page if the explicit content is a
  *     background/video), logs a `filter_flag`, and queues a filterCheck report.
  *
- * Screen pixels stay in memory and are discarded after classification; they are
- * never written to disk or uploaded.
+ * Non-flagged screen pixels stay in memory and are discarded immediately. When an
+ * image is flagged, the exact unblurred crop is saved locally in filesDir/flag_audit/
+ * (3-day TTL) for on-demand parent review and is never auto-uploaded.
  */
 class ImageGuard(
     private val activity: Activity,
@@ -103,16 +107,23 @@ class ImageGuard(
                 val hash = dHash(crop)
                 val cached = verdicts.get(hash)
                 val verdict = cached ?: ImageFilter.decide(classifier.classify(crop), app.config.thresholds).also { verdicts.put(hash, it) }
-                if (crop !== bmp) crop.recycle()
-                if (verdict.action == ImageFilter.Action.NONE) continue
-                if (s.kind == "viewport") { viewportExplicit = s to Triple(verdict, hash, cached == null); continue }
+                if (verdict.action == ImageFilter.Action.NONE) {
+                    if (crop !== bmp) crop.recycle()
+                    continue
+                }
+                if (s.kind == "viewport") {
+                    if (crop !== bmp) crop.recycle()
+                    viewportExplicit = s to Triple(verdict, hash, cached == null)
+                    continue
+                }
                 if (verdict.action == ImageFilter.Action.BLUR && s.id != null) toBlur += s.id
-                if (cached == null) report(s, verdict, hash, url)
+                if (cached == null) report(s, verdict, hash, url, crop)
+                if (crop !== bmp) crop.recycle()
             }
             viewportExplicit?.let { (s, v) ->
                 // Explicit content that isn't an individual element we could blur (CSS background, video, etc.).
                 if (v.first.action == ImageFilter.Action.BLUR && toBlur.isEmpty()) coverPage = true
-                if (v.third && toBlur.isEmpty()) report(s, v.first, v.second, url)
+                if (v.third && toBlur.isEmpty()) report(s, v.first, v.second, url, bmp)
             }
         } catch (e: Exception) {
             // Never let the filter crash the browser.
@@ -128,8 +139,9 @@ class ImageGuard(
         }
     }
 
-    private fun report(s: Sample, v: ImageFilter.Verdict, hash: String, url: String) {
+    private fun report(s: Sample, v: ImageFilter.Verdict, hash: String, url: String, crop: Bitmap) {
         if (!app.filterLimiter.allow(hash)) return
+        saveAudit(crop, hash)
         val host = Policy.hostOf(url)
         val category = app.categorizer.categorize(host)
         val pageUrl = Policy.sanitizeForLog(url, app.config.logFullUrl)
@@ -147,6 +159,37 @@ class ImageGuard(
             s.rect.width(), s.rect.height(), hash, v, NsfwClassifier.MODEL_NAME, seq,
         )
         FilterCheckWorker.enqueue(app, Json.encode(payload))
+    }
+
+    private fun saveAudit(bmp: Bitmap, hash: String) {
+        try {
+            val bytes = encodeAuditWebp(bmp) ?: return
+            app.flagAudit.save(hash, bytes)
+        } catch (_: Exception) {}
+    }
+
+    private fun encodeAuditWebp(bmp: Bitmap): ByteArray? {
+        val fmt = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY
+        else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+        val out = ByteArrayOutputStream()
+        for (q in intArrayOf(85, 70, 50)) {
+            out.reset()
+            if (bmp.compress(fmt, q, out) && out.size() <= SnapStore.AUDIT_MAX_SINGLE_BYTES) return out.toByteArray()
+        }
+        val maxSide = maxOf(bmp.width, bmp.height)
+        if (maxSide > 1080) {
+            val scale = 1080.0 / maxSide
+            val small = Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+            try {
+                for (q in intArrayOf(70, 50)) {
+                    out.reset()
+                    if (small.compress(fmt, q, out) && out.size() <= SnapStore.AUDIT_MAX_SINGLE_BYTES) return out.toByteArray()
+                }
+            } finally {
+                if (small !== bmp) small.recycle()
+            }
+        }
+        return null
     }
 
     private fun dHash(b: Bitmap): String {

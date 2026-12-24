@@ -12,6 +12,7 @@ class SnapStore(
     private val ttlMs: Long = TTL_MS,
     private val maxBytes: Long = MAX_BYTES,
     private val maxSingleBytes: Int = MAX_SINGLE_BYTES,
+    private val maxFiles: Int = Int.MAX_VALUE,
     private val now: () -> Long = { System.currentTimeMillis() },
 ) {
     companion object {
@@ -20,6 +21,9 @@ class SnapStore(
         const val TTL_MS = 3L * 24 * 60 * 60 * 1000
         const val MAX_BYTES = 200L * 1024 * 1024
         const val MAX_SINGLE_BYTES = 450 * 1024
+        const val AUDIT_MAX_BYTES = 50L * 1024 * 1024
+        const val AUDIT_MAX_SINGLE_BYTES = 350 * 1024
+        const val AUDIT_MAX_FILES = 500
         const val SETTLE_MS = 1_200L
         const val FIVE_MIN_MS = 5 * 60_000L
         const val EXIT_DEDUPE_MS = 10_000L
@@ -105,13 +109,15 @@ class SnapStore(
             }
         }
         var total = kept.sumOf { it.length() }
-        if (total > maxBytes) {
+        var count = kept.size
+        if (total > maxBytes || count > maxFiles) {
             kept.sortBy { it.lastModified() }
             for (f in kept) {
-                if (total <= maxBytes) break
+                if (total <= maxBytes && count <= maxFiles) break
                 val sz = f.length()
                 if (f.delete()) {
                     total -= sz
+                    count--
                     removed++
                 }
             }

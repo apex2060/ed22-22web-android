@@ -19,6 +19,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.ed22.web22.core.Policy
+import org.ed22.web22.core.SnapStore
 import org.ed22.web22.core.StreamPlan
 
 /**
@@ -131,6 +132,95 @@ class LiveStreamer(private val app: Ed22App) {
         main.post { stopInternal(reason, sendEnded = true) }
     }
 
+    /**
+     * Streams one locally saved flagged audit image on demand over atfiliate-realtime.
+     * Uses an isolated one-shot WebSocket so it never touches Firestore or disturbs live streaming.
+     */
+    fun sendAuditImage(auditId: String, wsUrl: String, ticket: String, ch: String, origin: String): Boolean {
+        if (!SnapStore.validId(auditId) || !StreamPlan.validStart(wsUrl, ticket, ch, origin)) return false
+        worker.execute {
+            val bytes = app.flagAudit.read(auditId)
+            val b64 = bytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+            val chunks = if (b64 != null) StreamPlan.chunkAudit(auditId, b64) else emptyList()
+            val req = Request.Builder().url(wsUrl).header("Origin", origin).build()
+            var done = false
+            var uid = ""
+            var sockRef: WebSocket? = null
+            val pending = mutableListOf<Runnable>()
+            fun finish(reason: String, sendLeave: Boolean) {
+                if (done) return
+                done = true
+                pending.forEach { main.removeCallbacks(it) }
+                pending.clear()
+                val s = sockRef
+                sockRef = null
+                if (s != null) {
+                    if (sendLeave) runCatching { s.send(StreamPlan.leaveWire(ch)) }
+                    runCatching { s.close(1000, reason.take(60)) }
+                }
+            }
+            val guard = Runnable { finish("timeout", sendLeave = false) }
+            pending += guard
+            main.postDelayed(guard, 15_000L)
+            sockRef = http.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (done) { webSocket.close(1000, "done"); return }
+                    webSocket.send(StreamPlan.authWire(ticket))
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    main.post {
+                        if (done) return@post
+                        when (val ev = StreamPlan.parseServerFrame(text, uid)) {
+                            is StreamPlan.ServerEvent.Ready -> {
+                                uid = ev.uid
+                                webSocket.send(StreamPlan.joinWire(ch))
+                            }
+                            is StreamPlan.ServerEvent.Joined -> {
+                                uid = ev.selfUid
+                                if (chunks.isEmpty()) {
+                                    webSocket.send(StreamPlan.eventWire(ch, StreamPlan.auditErrData(auditId, "not_found")))
+                                    val closeTask = Runnable { finish("not_found", sendLeave = true) }
+                                    pending += closeTask
+                                    main.postDelayed(closeTask, 200L)
+                                    return@post
+                                }
+                                var maxDelay = 0L
+                                chunks.forEachIndexed { idx, data ->
+                                    val delay = StreamPlan.auditChunkDelayMs(idx)
+                                    if (delay > maxDelay) maxDelay = delay
+                                    val wire = StreamPlan.eventWire(ch, data)
+                                    if (delay == 0L) {
+                                        webSocket.send(wire)
+                                    } else {
+                                        val r = Runnable { if (!done) webSocket.send(wire) }
+                                        pending += r
+                                        main.postDelayed(r, delay)
+                                    }
+                                }
+                                val closeTask = Runnable { finish("sent", sendLeave = true) }
+                                pending += closeTask
+                                main.postDelayed(closeTask, maxDelay + 2_500L)
+                            }
+                            is StreamPlan.ServerEvent.AuditAck -> {
+                                if (ev.id == auditId) finish("ack", sendLeave = true)
+                            }
+                            is StreamPlan.ServerEvent.Error -> finish("err", sendLeave = false)
+                            else -> {}
+                        }
+                    }
+                }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    main.post { finish("closed", sendLeave = false) }
+                }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    main.post { finish("failure", sendLeave = false) }
+                }
+            })
+        }
+        return true
+    }
+
     private fun handleServerMessage(webSocket: WebSocket, text: String) {
         when (val ev = StreamPlan.parseServerFrame(text, selfUid)) {
             is StreamPlan.ServerEvent.Ready -> {
@@ -162,7 +252,7 @@ class LiveStreamer(private val app: Ed22App) {
                     stopInternal(ev.code, sendEnded = false)
                 }
             }
-            StreamPlan.ServerEvent.Ignore -> Unit
+            is StreamPlan.ServerEvent.AuditAck, StreamPlan.ServerEvent.Ignore -> Unit
         }
     }
 

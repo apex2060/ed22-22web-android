@@ -37,6 +37,8 @@ class Ed22App : Application() {
         private set
     lateinit var snaps: SnapStore
         private set
+    lateinit var flagAudit: SnapStore
+        private set
     lateinit var streamer: LiveStreamer
         private set
     /** Parent uid from the kiosk site token, once we have seen it. */
@@ -54,6 +56,7 @@ class Ed22App : Application() {
         super.onCreate()
         WebView.enableSlowWholeDocumentDraw()
         snaps = SnapStore(File(filesDir, "snapshots")).also { it.prune() }
+        flagAudit = SnapStore(File(filesDir, "flag_audit"), maxBytes = SnapStore.AUDIT_MAX_BYTES, maxSingleBytes = SnapStore.AUDIT_MAX_SINGLE_BYTES, maxFiles = SnapStore.AUDIT_MAX_FILES).also { it.prune() }
         streamer = LiveStreamer(this)
         config = AppConfig.load(this)
         categorizer = Categorizer(config.categoryOverrides)

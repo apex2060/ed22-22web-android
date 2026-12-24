@@ -107,4 +107,45 @@ class StreamPlanTest {
         )
         assertTrue(st is StreamPlan.ServerEvent.StopRequested)
     }
+
+    @Test
+    fun chunkAuditFitsWithinGenericEventMaxBytesAndReassembles() {
+        val auditId = "8f3c0123456789ab"
+        val fakeBase64 = "B".repeat(120_000)
+        val chunks = StreamPlan.chunkAudit(auditId, fakeBase64)
+        assertEquals(36, chunks.size)
+        val reassembled = StringBuilder()
+        for ((idx, chunk) in chunks.withIndex()) {
+            val bytes = Json.encode(chunk).toByteArray(Charsets.UTF_8).size
+            assertTrue("audit chunk $idx exceeded 4096 bytes: $bytes", bytes <= StreamPlan.MAX_EVENT_BYTES)
+            assertEquals("ac", chunk["k"])
+            assertEquals(auditId, chunk["id"])
+            assertEquals(idx, chunk["i"])
+            assertEquals(chunks.size, chunk["n"])
+            if (idx == 0) assertEquals("image/webp", chunk["mime"])
+            else assertNull(chunk["mime"])
+            reassembled.append(chunk["d"] as String)
+        }
+        assertEquals(fakeBase64, reassembled.toString())
+        assertTrue(StreamPlan.chunkAudit("../bad", fakeBase64).isEmpty())
+        assertTrue(StreamPlan.chunkAudit(auditId, "").isEmpty())
+    }
+
+    @Test
+    fun auditChunkDelayPacesAfterBurst() {
+        assertEquals(0L, StreamPlan.auditChunkDelayMs(0))
+        assertEquals(0L, StreamPlan.auditChunkDelayMs(StreamPlan.AUDIT_BURST - 1))
+        assertEquals(StreamPlan.AUDIT_CHUNK_DELAY_MS, StreamPlan.auditChunkDelayMs(StreamPlan.AUDIT_BURST))
+        assertEquals(5L * StreamPlan.AUDIT_CHUNK_DELAY_MS, StreamPlan.auditChunkDelayMs(StreamPlan.AUDIT_BURST + 4))
+    }
+
+    @Test
+    fun auditErrAndAckParseCleanly() {
+        val err = StreamPlan.auditErrData("0123456789abcdef", "not_found")
+        assertEquals("ae", err["k"])
+        assertEquals("0123456789abcdef", err["id"])
+        assertEquals("not_found", err["err"])
+        val ackJson = """{"op":"msg","channel":"ed22:generic:web22_dev1","type":"event","data":{"k":"ack","id":"0123456789abcdef"}}"""
+        assertEquals(StreamPlan.ServerEvent.AuditAck("0123456789abcdef"), StreamPlan.parseServerFrame(ackJson, "dev:1"))
+    }
 }
