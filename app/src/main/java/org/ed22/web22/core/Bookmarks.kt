@@ -217,8 +217,41 @@ object Bookmarks {
         v.containsKey("doubleValue") -> v["doubleValue"]
         v.containsKey("booleanValue") -> v["booleanValue"]
         v.containsKey("nullValue") -> null
+        v.containsKey("mapValue") -> ((v["mapValue"] as? Map<*, *>)?.get("fields") as? Map<*, *>)?.entries
+            ?.associate { (k, x) -> k.toString() to ((x as? Map<*, *>)?.let { fsPlain(it) }) }
+        v.containsKey("arrayValue") -> ((v["arrayValue"] as? Map<*, *>)?.get("values") as? List<*>).orEmpty().mapNotNull { x -> (x as? Map<*, *>)?.let { fsPlain(it) } }
         else -> null
     }
+
+    /** documents:runQuery response -> the documents' field maps (tags stays a list, archived a Boolean). */
+    fun parseQuery(body: String): List<Map<String, Any?>> =
+        (Json.parse(body) as? List<*>).orEmpty().mapNotNull { row ->
+            val doc = (row as? Map<*, *>)?.get("document") as? Map<*, *> ?: return@mapNotNull null
+            val fields = doc["fields"] as? Map<*, *> ?: emptyMap<String, Any?>()
+            val flat = linkedMapOf<String, Any?>()
+            for ((k, v) in fields) {
+                val fv = v as? Map<*, *> ?: continue
+                flat[k.toString()] = fsPlain(fv)
+            }
+            flat
+        }
+
+    /**
+     * Family bookmarks from the parent's Library Links: links tagged 'bookmark' (any case), not archived, created by the parent.
+     * -> [{url, title, img, createdAt}] newest first.
+     */
+    fun familyOf(docs: List<Map<String, Any?>>, parentUid: String): List<Map<String, Any?>> =
+        docs.filter { d ->
+            d["createdBy"] == parentUid && d["archived"] != true &&
+                (d["tags"] as? List<*>).orEmpty().any { it is String && it.lowercase() == "bookmark" }
+        }.mapNotNull { d ->
+            val link = d["link"] as? Map<*, *>
+            val youtube = d["youtube"] as? Map<*, *>
+            val img0 = (d["images"] as? List<*>)?.firstOrNull() as? Map<*, *>
+            val url = normalizeUrl((link?.get("href") ?: youtube?.get("href") ?: img0?.get("src")) as? String)
+            if (url.isEmpty()) null
+            else mapOf("url" to url, "title" to cleanTitle(d["title"] as? String), "img" to "", "createdAt" to epoch(d["createdOn"]))
+        }.sortedByDescending { epoch(it["createdAt"]) }
 
     /** [{url, title, img}] only, http(s), newest-first order preserved, duplicates dropped. */
     fun publicView(list: List<Map<String, Any?>>, max: Int = WINDOW_MAX): List<Map<String, String>> {
@@ -283,6 +316,8 @@ class BookmarkStore(
     private val delete: (token: String, path: String) -> Bookmarks.Ack,
     private val list: (token: String, studentId: String) -> RemoteList?,
     private val currentStudent: () -> String = { "" },
+    private val parentUid: () -> String = { "" },
+    private val familyLinks: (token: String, parentUid: String) -> List<Map<String, Any?>>? = { _, _ -> null },
 ) {
     data class RemoteList(val ok: Boolean, val denied: Boolean = false, val docs: List<Map<String, Any?>> = emptyList())
 
@@ -329,19 +364,29 @@ class BookmarkStore(
     private var loaded = false
     private var running = false
     private var again = false
+    private val family = ArrayList<Map<String, Any?>>()	// the parent's family bookmarks (Library Links tagged 'bookmark'), read-only here
+
+    private fun isFamily(id: String) = family.any { Bookmarks.idFor(it["url"] as? String) == id }
+
+    /** This child's own bookmarks, then the family bookmarks not already there, newest first. */
+    private fun merged(studentId: String): List<Map<String, Any?>> {
+        val mine = rows.filter { it.studentId == studentId }.sortedByDescending { it.createdAt }
+            .map { mapOf<String, Any?>("url" to it.url, "title" to it.title, "img" to it.img) }
+        val urls = mine.map { it["url"] }.toSet()
+        return mine + family.filter { it["url"] !in urls }
+    }
 
     fun has(studentId: String, url: String): Boolean = synchronized(lock) {
         load()
         val id = Bookmarks.idFor(url)
         if (!Bookmarks.okStudent(studentId) || id.isEmpty()) return false
-        rows.any { it.studentId == studentId && it.id == id }
+        rows.any { it.studentId == studentId && it.id == id } || isFamily(id)
     }
 
     fun publicList(studentId: String): List<Map<String, Any?>> = synchronized(lock) {
         load()
         if (!Bookmarks.okStudent(studentId)) return emptyList()
-        rows.filter { it.studentId == studentId }.sortedByDescending { it.createdAt }.take(Bookmarks.WINDOW_MAX)
-            .map { mapOf("url" to it.url, "title" to it.title, "img" to it.img) }
+        merged(studentId).take(Bookmarks.WINDOW_MAX)
     }
 
     fun menuItems(studentId: String): List<Map<String, Any?>> = publicList(studentId).take(Bookmarks.MENU_MAX)
@@ -367,6 +412,7 @@ class BookmarkStore(
         val id = Bookmarks.idFor(url)
         if (!Bookmarks.okStudent(studentId) || id.isEmpty()) return false
         val row = rows.find { it.studentId == studentId && it.id == id } ?: return false
+        if (isFamily(id)) return false	// family bookmarks are changed only by the parent
         rows.removeAll { it.studentId == studentId && it.id == id }
         pending.removeAll { it.studentId == studentId && it.id == id }
         if (row.remote) pending += Pending(studentId, id, "delete")
@@ -452,6 +498,13 @@ class BookmarkStore(
                 }
             }
         }
+        val uid = try { parentUid() } catch (e: Exception) { "" }
+        val links = if (uid.isEmpty()) null else try { familyLinks(tok, uid) } catch (e: Exception) { null }
+        if (links != null) synchronized(lock) {
+            family.clear()
+            family.addAll(Bookmarks.familyOf(links, uid))
+            save()
+        }
         val students = synchronized(lock) {
             (rows.map { it.studentId } + pending.map { it.studentId } + listOf(try { currentStudent() } catch (e: Exception) { "" }))
                 .filter { Bookmarks.okStudent(it) }.toSet()
@@ -472,6 +525,7 @@ class BookmarkStore(
     private fun merge(studentId: String, docs: List<Map<String, Any?>>, justPut: Set<String>, justDeleted: Set<String>) {
         val remote = LinkedHashMap<String, Map<String, Any?>>()
         for (d in docs) {
+            if (d["family"] == true) continue	// old per-child copies of family bookmarks: family bookmarks come from Library Links
             val url = Bookmarks.normalizeUrl(d["url"] as? String)
             if (url.isEmpty()) continue
             val id = Bookmarks.idFor(url)
@@ -535,6 +589,7 @@ class BookmarkStore(
             val id = Bookmarks.idFor(url)
             val sid = m["studentId"] as? String ?: ""
             if (url.isEmpty() || id.isEmpty() || !Bookmarks.okStudent(sid)) continue
+            if (m["family"] == true) continue	// old per-child copies of family bookmarks
             rows += Row(
                 id, sid.take(128), url, Bookmarks.cleanTitle(m["title"] as? String),
                 Bookmarks.pickImage(m["img"] as? String, null, null), Bookmarks.epoch(m["createdAt"]),
@@ -550,12 +605,19 @@ class BookmarkStore(
             if (!Bookmarks.okStudent(sid)) continue
             pending += Pending(sid, id, op, (m["attempts"] as? Number)?.toInt() ?: 0, m["denied"] == true, m["reason"] as? String ?: "")
         }
+        for (item in (raw["family"] as? List<*>).orEmpty()) {
+            val m = item as? Map<*, *> ?: continue
+            val url = Bookmarks.normalizeUrl(m["url"] as? String)
+            if (url.isEmpty()) continue
+            family += mapOf("url" to url, "title" to Bookmarks.cleanTitle(m["title"] as? String), "img" to "", "createdAt" to Bookmarks.epoch(m["createdAt"]))
+        }
     }
 
     private fun save() {
         file.parentFile?.mkdirs()
         val payload = linkedMapOf(
             "bookmarks" to rows.map { it.toMap() },
+            "family" to family.toList(),
             "pending" to pending.map {
                 linkedMapOf("studentId" to it.studentId, "id" to it.id, "op" to it.op, "attempts" to it.attempts, "denied" to it.denied, "reason" to it.reason)
             },

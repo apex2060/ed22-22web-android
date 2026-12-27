@@ -282,3 +282,37 @@ test('firestore list and delete use the child bookmark collection', async () => 
   assert.equal(calls[1].init.method, 'DELETE');
   assert.ok(calls[1].url.endsWith(`/students/kid/team/portfolio/bookmarks/${ID}`));
 });
+
+test('family bookmarks come from Library Links tagged bookmark, merged read-only with the child list', async () => {
+  const { familyOf } = require('../src/main/bookmarks');
+  const docs = [
+    { createdBy: 'P', tags: ['Digital', 'Bookmark'], link: { href: 'https://fam.example/' }, title: 'Fam', createdOn: '2026-12-01T00:00:00Z' },
+    { createdBy: 'P', tags: ['Digital'], link: { href: 'https://plain.example/' }, title: 'Plain' },
+    { createdBy: 'P', tags: ['bookmark'], archived: true, link: { href: 'https://old.example/' }, title: 'Archived' },
+    { createdBy: 'Q', tags: ['bookmark'], link: { href: 'https://other.example/' }, title: 'Other parent' },
+  ];
+  assert.deepEqual(familyOf(docs, 'P').map((f) => f.url), ['https://fam.example/']);
+  const dir = tmp();
+  const deleted = [];
+  const s = new BookmarkStore({
+    file: path.join(dir, 'bookmarks.json'),
+    getToken: async () => 'id-token',
+    getStudentId: () => 'kid',
+    put: async () => ({ ok: true }),
+    del: async (_t, p) => { deleted.push(p); return { ok: true }; },
+    list: async () => ({ ok: true, docs: [
+      { id: bookmarkId('https://kid.example/'), url: 'https://kid.example/', title: 'Kid' },
+      { id: bookmarkId('https://copy.example/'), url: 'https://copy.example/', title: 'Old copy', family: true },
+    ] }),
+    familyLinks: async () => ({ uid: 'P', docs }),
+  });
+  await s.flush();
+  assert.deepEqual(s.publicList('kid').map((b) => b.url).sort(), ['https://fam.example/', 'https://kid.example/']);
+  assert.equal(s.has('kid', 'https://fam.example/'), true);
+  assert.equal(s.remove('kid', 'https://fam.example/'), false);
+  assert.equal(deleted.length, 0);
+  assert.equal(s.has('kid', 'https://fam.example/'), true);
+  assert.equal(s.remove('kid', 'https://kid.example/'), true);
+  const again = new BookmarkStore({ file: path.join(dir, 'bookmarks.json'), getToken: async () => 'id-token', getStudentId: () => 'kid', put: async () => ({ ok: true }), del: async () => ({ ok: true }), list: async () => ({ ok: true, docs: [] }) });
+  assert.deepEqual(again.publicList('kid').map((b) => b.url), ['https://fam.example/']);
+});

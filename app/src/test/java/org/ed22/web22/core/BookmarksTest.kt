@@ -252,4 +252,34 @@ class BookmarksTest {
         assertFalse(json.contains("studentId"))
         assertFalse(json.contains("data:image"))
     }
+
+    @Test fun familyBookmarksFromLibraryLinksAreReadOnly() {
+        val body = """
+[{"document": {"name": "p/d/share/library/myItems/a", "fields": {"createdBy": {"stringValue": "P"}, "tags": {"arrayValue": {"values": [{"stringValue": "Digital"}, {"stringValue": "Bookmark"}]}}, "link": {"mapValue": {"fields": {"href": {"stringValue": "https://fam.example/"}}}}, "title": {"stringValue": "Fam"}}}}, {"document": {"name": "p/d/share/library/myItems/b", "fields": {"createdBy": {"stringValue": "P"}, "tags": {"arrayValue": {"values": [{"stringValue": "Digital"}]}}, "link": {"mapValue": {"fields": {"href": {"stringValue": "https://plain.example/"}}}}}}}, {"document": {"name": "p/d/share/library/myItems/c", "fields": {"createdBy": {"stringValue": "Q"}, "tags": {"arrayValue": {"values": [{"stringValue": "bookmark"}]}}, "link": {"mapValue": {"fields": {"href": {"stringValue": "https://other.example/"}}}}}}}, {"readTime": "2026-12-27T00:00:00Z"}]
+        """
+        val docs = Bookmarks.parseQuery(body)
+        assertEquals(3, docs.size)
+        assertEquals(listOf("https://fam.example/"), Bookmarks.familyOf(docs, "P").map { it["url"] })
+        val dir = Files.createTempDirectory("bm").toFile()
+        val fake = Fake()
+        fake.remote += mapOf("id" to Bookmarks.idFor("https://kid.example/"), "url" to "https://kid.example/", "title" to "Kid")
+        fake.remote += mapOf("id" to Bookmarks.idFor("https://copy.example/"), "url" to "https://copy.example/", "title" to "Old copy", "family" to true)
+        val store = BookmarkStore(
+            file = File(dir, "bookmarks.json"),
+            token = { "id-token" },
+            put = { _, _, _ -> Bookmarks.Ack(true) },
+            delete = { _, path -> fake.deletes += path; Bookmarks.Ack(true) },
+            list = { _, _ -> BookmarkStore.RemoteList(ok = true, docs = fake.remote.toList()) },
+            currentStudent = { "kid" },
+            parentUid = { "P" },
+            familyLinks = { _, _ -> docs },
+        )
+        store.flush()
+        assertEquals(setOf("https://fam.example/", "https://kid.example/"), store.publicList("kid").map { it["url"] }.toSet())
+        assertTrue(store.has("kid", "https://fam.example/"))
+        assertFalse(store.remove("kid", "https://fam.example/"))
+        assertTrue(fake.deletes.isEmpty())
+        assertTrue(store.has("kid", "https://fam.example/"))
+        assertTrue(store.remove("kid", "https://kid.example/"))
+    }
 }

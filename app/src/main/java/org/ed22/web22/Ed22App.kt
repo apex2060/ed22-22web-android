@@ -92,6 +92,8 @@ class Ed22App : Application() {
             delete = { t, path -> BookmarkClient.delete(t, path) },
             list = { t, sid -> BookmarkClient.list(t, sid) },
             currentStudent = { studentId },
+            parentUid = { ensureParentUid() },
+            familyLinks = { t, uid -> BookmarkClient.familyLinks(t, uid) },
         )
         buildReporter()
         scheduleReports()

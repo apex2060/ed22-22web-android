@@ -375,6 +375,37 @@ class Ed22Client {
     return rows.filter((r) => r && r.document).map((r) => fsDoc(r.document)).filter((d) => d.type === 'explorerDevices');
   }
 
+  /**
+   * The parent's Library Links: share/library/myItems where realBoxId == 'link' and _readIds array-contains uid, read as the
+   * signed-in parent. BookmarkStore keeps the ones tagged 'bookmark' (family bookmarks). null when they can't be read.
+   */
+  async familyLinks(idToken) {
+    const uid = uidFromIdToken(idToken);
+    if (!uid) return null;
+    const q = {
+      structuredQuery: {
+        from: [{ collectionId: 'myItems' }],
+        where: {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'realBoxId' }, op: 'EQUAL', value: { stringValue: 'link' } } },
+              { fieldFilter: { field: { fieldPath: '_readIds' }, op: 'ARRAY_CONTAINS', value: { stringValue: uid } } },
+            ],
+          },
+        },
+      },
+    };
+    const { res, body } = await this._json(`${this._docs()}/share/library:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify(q),
+    });
+    const rows = Array.isArray(body) ? body : [];
+    if (!res.ok || !rows.length || rows.some((r) => r && r.error)) return null;
+    return { uid, docs: rows.filter((r) => r && r.document).map((r) => fsDoc(r.document)) };
+  }
+
   /** Signed-in account email (Identity Toolkit accounts:lookup). Never logs the token. */
   async lookupAccount(idToken) {
     const { res, body } = await this._json(`${IDTK}/accounts:lookup?key=${encodeURIComponent(this.apiKey)}`, {

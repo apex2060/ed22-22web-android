@@ -137,8 +137,8 @@ const PAGE_IMAGE_JS = `(function(){
 })()`;
 
 class BookmarkStore {
-  constructor({ file, getToken, getStudentId, put, del, list, now = () => Date.now() }) {
-    Object.assign(this, { file, getToken, getStudentId, put, del, list, now });
+  constructor({ file, getToken, getStudentId, put, del, list, familyLinks, now = () => Date.now() }) {
+    Object.assign(this, { file, getToken, getStudentId, put, del, list, familyLinks, now });
     this.timer = null;
     this.running = false;
     this.again = false;
@@ -170,6 +170,7 @@ class BookmarkStore {
       const id = bookmarkId(url);
       const studentId = m && typeof m.studentId === 'string' ? m.studentId : '';
       if (!url || !id || !studentOk(studentId)) continue;
+      if (m.family === true) continue; // old per-child copies of family bookmarks
       bookmarks.push({
         id,
         studentId: studentId.slice(0, 128),
@@ -193,7 +194,12 @@ class BookmarkStore {
         reason: String(m.reason || ''),
       });
     }
-    this.state = { bookmarks, pending };
+    const family = [];
+    for (const m of Array.isArray(raw.family) ? raw.family : []) {
+      const url = normalizeUrl(m && m.url);
+      if (url) family.push({ url, title: cleanTitle(m.title), img: '', createdAt: epoch(m.createdAt) });
+    }
+    this.state = { bookmarks, pending, family };
     return this.state;
   }
 
@@ -201,7 +207,7 @@ class BookmarkStore {
     const s = this._load();
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ bookmarks: s.bookmarks, pending: s.pending }), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ bookmarks: s.bookmarks, pending: s.pending, family: s.family }), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
   }
 
@@ -213,20 +219,31 @@ class BookmarkStore {
     s.bookmarks = s.bookmarks.filter((b) => !(b.studentId === studentId && drop.has(b.id) && !s.pending.some((p) => p.studentId === studentId && p.id === b.id)));
   }
 
+  _isFamily(id) {
+    return this._load().family.some((f) => bookmarkId(f.url) === id);
+  }
+
+  /** This child's own bookmarks, then the family bookmarks (Library Links tagged 'bookmark') not already there, newest first. */
+  _merged(studentId) {
+    const s = this._load();
+    const mine = s.bookmarks
+      .filter((b) => b.studentId === studentId)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map((b) => ({ url: b.url, title: b.title || '', img: b.img || '' }));
+    const urls = new Set(mine.map((b) => b.url));
+    return mine.concat(s.family.filter((f) => !urls.has(f.url)).map((f) => ({ url: f.url, title: f.title || '', img: '' })));
+  }
+
   has(studentId, url) {
     const id = bookmarkId(url);
     if (!studentOk(studentId) || !id) return false;
-    return this._load().bookmarks.some((b) => b.studentId === studentId && b.id === id);
+    return this._load().bookmarks.some((b) => b.studentId === studentId && b.id === id) || this._isFamily(id);
   }
 
   /** [{url, title, img}] newest first, for this child only. No studentId. */
   publicList(studentId) {
     if (!studentOk(studentId)) return [];
-    return this._load().bookmarks
-      .filter((b) => b.studentId === studentId)
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-      .slice(0, WINDOW_MAX)
-      .map((b) => ({ url: b.url, title: b.title || '', img: b.img || '' }));
+    return this._merged(studentId).slice(0, WINDOW_MAX);
   }
 
   menuList(studentId) {
@@ -266,6 +283,7 @@ class BookmarkStore {
     const s = this._load();
     const row = s.bookmarks.find((b) => b.studentId === studentId && b.id === id);
     if (!row) return false;
+    if (this._isFamily(id)) return false; // family bookmarks are changed only by the parent
     s.bookmarks = s.bookmarks.filter((b) => !(b.studentId === studentId && b.id === id));
     s.pending = s.pending.filter((p) => !(p.studentId === studentId && p.id === id));
     if (row.remote) s.pending.push({ studentId, id, op: 'delete', attempts: 0, denied: false, reason: '' });
@@ -370,6 +388,18 @@ class BookmarkStore {
       }
     }
     s.pending = s.pending.filter((p) => !p.done);
+    if (this.familyLinks) {
+      let fam = null;
+      try {
+        fam = await this.familyLinks(token);
+      } catch {
+        fam = null;
+      }
+      if (fam) {
+        s.family = familyOf(fam.docs, fam.uid);
+        this._save();
+      }
+    }
     const students = new Set();
     const current = this.getStudentId ? this.getStudentId() : '';
     if (studentOk(current)) students.add(current);
@@ -396,6 +426,7 @@ class BookmarkStore {
     const s = this.state;
     const remote = new Map();
     for (const d of docs) {
+      if (d && d.family === true) continue; // old per-child copies of family bookmarks: family bookmarks come from Library Links
       const url = normalizeUrl(d && d.url);
       if (!url) continue;
       const id = bookmarkId(url);
@@ -455,7 +486,20 @@ class BookmarkStore {
   }
 }
 
+/** Family bookmarks from the parent's Library Links: tagged 'bookmark' (any case), not archived, created by the parent. Newest first. */
+function familyOf(docs, uid) {
+  return (docs || [])
+    .filter((d) => d && d.createdBy === uid && d.archived !== true && Array.isArray(d.tags) && d.tags.some((t) => typeof t === 'string' && t.toLowerCase() === 'bookmark'))
+    .map((d) => {
+      const url = normalizeUrl((d.link && d.link.href) || (d.youtube && d.youtube.href) || (Array.isArray(d.images) && d.images[0] && d.images[0].src) || '');
+      return url ? { url, title: cleanTitle(d.title), img: '', createdAt: epoch(d.createdOn) } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
 module.exports = {
+  familyOf,
   BookmarkStore,
   normalizeUrl,
   bookmarkId,

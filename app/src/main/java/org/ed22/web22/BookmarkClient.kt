@@ -46,6 +46,31 @@ object BookmarkClient {
         return if (code in 200..299) text else null
     }
 
+    /**
+     * The parent's Library Links (share/library/myItems, realBoxId 'link') as Firestore REST documents, read as the
+     * signed-in parent; null when they can't be read. BookmarkStore keeps the ones tagged 'bookmark' (family bookmarks).
+     */
+    fun familyLinks(idToken: String, parentUid: String): List<Map<String, Any?>>? {
+        if (parentUid.isEmpty()) return null
+        val query = mapOf(
+            "structuredQuery" to mapOf(
+                "from" to listOf(mapOf("collectionId" to "myItems")),
+                "where" to mapOf(
+                    "compositeFilter" to mapOf(
+                        "op" to "AND",
+                        "filters" to listOf(
+                            mapOf("fieldFilter" to mapOf("field" to mapOf("fieldPath" to "realBoxId"), "op" to "EQUAL", "value" to mapOf("stringValue" to "link"))),
+                            mapOf("fieldFilter" to mapOf("field" to mapOf("fieldPath" to "_readIds"), "op" to "ARRAY_CONTAINS", "value" to mapOf("stringValue" to parentUid))),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val (code, text) = request("POST", "${root()}/share/library:runQuery", headers(idToken, json = true), Json.encode(query)) ?: return null
+        if (code !in 200..299) return null
+        return try { Bookmarks.parseQuery(text) } catch (e: Exception) { null }
+    }
+
     fun put(idToken: String, path: String, doc: Map<String, Any?>): Bookmarks.Ack {
         val (code, text) = request("POST", "${root()}:commit", headers(idToken, json = true), Bookmarks.commitWrite(PROJECT, path, doc, delete = false))
             ?: return Bookmarks.Ack(false, false, "network")

@@ -1187,6 +1187,7 @@ app.whenReady().then(async () => {
       const collection = bookmarkCollection(studentId);
       return collection ? client.listCollection(token, collection) : Promise.resolve({ ok: false, denied: false, docs: [] });
     },
+    familyLinks: (token) => client.familyLinks(token),
   });
   bookmarkStore.start();
   log.append('app_start', { version: app.getVersion(), chromium: process.versions.chrome, configSource, keyProtection });
