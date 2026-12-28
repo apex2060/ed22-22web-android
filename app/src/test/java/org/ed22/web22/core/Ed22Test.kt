@@ -197,4 +197,22 @@ class Ed22Test {
         assertEquals(1, hs.flush().uploaded)    // queued in the kiosk's Firestore cache counts as acknowledged
         assertEquals(0, hs.flush().uploaded)
     }
+
+    @Test fun bookmarksOnly() {
+        val cfg = PolicyConfig()
+        val on = Gate(bookmarksOnly = true, bookmarkHosts = setOf("khanacademy.org", "docs.example.com"))
+        fun r(u: String, g: Gate = on) = Policy.blockReason(u, cfg, null, g)
+        assertNull(r("https://www.google.com/", Gate()))                                   // off by default
+        assertNull(r("https://www.khanacademy.org/math?x=1")); assertNull(r("https://khanacademy.org/"))
+        assertNull(r("https://a.docs.example.com/"))
+        assertEquals("not_bookmarked", r("https://example.com/"))                          // a subdomain bookmark does not open the parent site
+        assertEquals("not_bookmarked", r("https://www.google.com/search?q=x"))
+        assertEquals("not_bookmarked", r("https://www.google.com/", Gate(bookmarksOnly = true)))   // on, no bookmarks
+        assertNull(r("https://us.ed22.org/browser"))
+        assertEquals("parent_page", r("https://us.ed22.org/me"))
+        assertTrue(ChildAccess.bookmarksOnlyFromStudentDoc("""{"fields":{"web22BookmarksOnly":{"booleanValue":true}}}"""))
+        assertFalse(ChildAccess.bookmarksOnlyFromStudentDoc("""{"fields":{"web22BookmarksOnly":{"booleanValue":false}}}"""))
+        assertFalse(ChildAccess.bookmarksOnlyFromStudentDoc("""{"fields":{"web22BookmarksOnly":{"stringValue":"true"}}}"""))
+        assertFalse(ChildAccess.bookmarksOnlyFromStudentDoc("""{"fields":{}}""")); assertFalse(ChildAccess.bookmarksOnlyFromStudentDoc(null))
+    }
 }

@@ -20,6 +20,14 @@ object ChildAccess {
     }
 
     /**
+     * `web22BookmarksOnly === true` on students/{sid}, from the Firestore REST document (the 22 Web Manage switch). Anything else = off.
+     */
+    fun bookmarksOnlyFromStudentDoc(json: String?): Boolean {
+        val doc = try { Json.parseObject(json ?: return false) } catch (e: Exception) { return false }
+        return doc["fields"].asMap()["web22BookmarksOnly"].asMap()["booleanValue"] == true
+    }
+
+    /**
      * Block reason ("time_<why>") when Little Explorer's access for the 22 Web tool (see [SiteContext.tool]) says the child may not
      * browse, or the time left it reported [ageMs] ago has run out; null when allowed or unknown (no kiosk = no limit).
      */

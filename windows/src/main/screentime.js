@@ -32,6 +32,8 @@ function settingsOf(student) {
   return {
     // Optional per-child lock to Ed22 (appAccess['org~ed22~web22'].lockToEd22 === true). Manage has no switch for it yet.
     lockToEd22: !!(a && typeof a === 'object' && (!a.package || a.package === PKG) && a.lockToEd22 === true),
+    // Bookmarks only (students/{sid}.web22BookmarksOnly === true, the 22 Web Manage switch).
+    bookmarksOnly: s.web22BookmarksOnly === true,
     deviceTime: { windows: Array.isArray(t.windows) ? t.windows : [], limits: Array.isArray(t.limits) ? t.limits : [] },
     app: a && typeof a === 'object' && (!a.package || a.package === PKG) ? { off: a.off === true, rules: Array.isArray(a.rules) ? a.rules : [] } : null,
   };

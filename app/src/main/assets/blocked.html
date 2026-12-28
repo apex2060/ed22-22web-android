@@ -31,6 +31,11 @@
     if (r === 'not_on_allowlist') why.textContent = 'Only sites approved by your school can be opened in 22 Web.';
     else if (r === 'scheme_not_allowed') why.textContent = "This type of link can't be opened in 22 Web.";
     else if (r.indexOf('blocked_category:') === 0) why.textContent = 'Sites in this category are turned off by your school.';
+    else if (r === 'not_bookmarked') {
+      why.textContent = 'Only bookmarked sites are open for you right now.';
+      document.getElementById('hint').textContent = 'A parent can change this in Ed22.';
+      document.getElementById('home').hidden = false;
+    }
     else if (r === 'locked_to_ed22') {
       why.textContent = 'Only Ed22 Browser and Studio are open for you right now.';
       document.getElementById('hint').textContent = 'A parent can change this in Ed22.';

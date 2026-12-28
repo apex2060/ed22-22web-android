@@ -20,6 +20,10 @@ data class Gate(
     val lockEd22: Boolean = false,
     /** Non-null = the child is out of time (reason "time_<why>"): every page waits, ed22.org included. */
     val timeUp: String? = null,
+    /** The parent turned on Bookmarks only for this child: only ed22.org and the sites of [bookmarkHosts] open. */
+    val bookmarksOnly: Boolean = false,
+    /** Hosts of this child's and the family bookmarks, as [Policy.siteHost] gives them. */
+    val bookmarkHosts: Set<String> = emptySet(),
 )
 
 object Policy {
@@ -33,6 +37,12 @@ object Policy {
         val p = pattern.lowercase().removePrefix("*.")
         return host == p || host.endsWith(".$p")
     }
+
+    /** A host as bookmarks-only compares it: lower case, no trailing dot, no leading "www.". */
+    fun siteHost(host: String): String = host.lowercase().trimEnd('.').removePrefix("www.")
+
+    /** Bookmarks-only: [host] is a bookmarked site or one of its subdomains. */
+    fun bookmarked(host: String, hosts: Set<String>): Boolean = siteHost(host).let { h -> hosts.any { matchesHost(h, it) } }
 
     /** Reason string if the URL must be blocked, else null. */
     fun blockReason(url: String, cfg: PolicyConfig, categorizer: Categorizer? = null, gate: Gate = Gate()): String? {
@@ -49,6 +59,8 @@ object Policy {
         // Out of time: nothing opens, ed22.org and Home included (MainActivity shows the full-screen Time's Up).
         if (gate.timeUp != null) return gate.timeUp
         if (cfg.alwaysAllowHosts.any { matchesHost(host, it) }) return null
+        // Bookmarks only (off by default): every other site must be the site of one of the child's or family bookmarks.
+        if (gate.bookmarksOnly && !bookmarked(host, gate.bookmarkHosts)) return "not_bookmarked"
         if (cfg.allowlistOnly && cfg.allowedHosts.none { matchesHost(host, it) }) return "not_on_allowlist"
         if (cfg.blockedHosts.any { matchesHost(host, it) }) return "blocked_host"
         if (categorizer != null && cfg.blockedCategories.isNotEmpty()) {

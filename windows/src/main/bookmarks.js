@@ -20,7 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { stripHeadless } = require('./policy');
+const { stripHeadless, hostOf, siteHost } = require('./policy');
 
 const MENU_MAX = 20;
 const WINDOW_MAX = 100;
@@ -244,6 +244,12 @@ class BookmarkStore {
   publicList(studentId) {
     if (!studentOk(studentId)) return [];
     return this._merged(studentId).slice(0, WINDOW_MAX);
+  }
+
+  /** Bookmarks only: the sites (siteHost) of this child's bookmarks and the family bookmarks, all of them (not capped like publicList). */
+  hosts(studentId) {
+    if (!studentOk(studentId)) return new Set();
+    return new Set(this._merged(studentId).map((b) => siteHost(hostOf(b.url))).filter(Boolean));
   }
 
   menuList(studentId) {

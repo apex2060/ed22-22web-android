@@ -335,7 +335,7 @@ class Ed22Client {
   async getStudentRules(idToken, studentId) {
     const sid = String(studentId || '');
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(sid)) throw new AuthError('No child chosen.', 'invalid');
-    const { res, body } = await this._json(`${this._docs()}/students/${encodeURIComponent(sid)}?mask.fieldPaths=deviceTime&mask.fieldPaths=appAccess`, {
+    const { res, body } = await this._json(`${this._docs()}/students/${encodeURIComponent(sid)}?mask.fieldPaths=deviceTime&mask.fieldPaths=appAccess&mask.fieldPaths=web22BookmarksOnly`, {
       headers: { Authorization: `Bearer ${idToken}` },
     });
     if (res.status === 401 || res.status === 403) throw new AuthError('This sign-in is not allowed to read the child.', 'denied');

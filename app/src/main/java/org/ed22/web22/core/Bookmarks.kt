@@ -391,6 +391,13 @@ class BookmarkStore(
 
     fun menuItems(studentId: String): List<Map<String, Any?>> = publicList(studentId).take(Bookmarks.MENU_MAX)
 
+    /** Bookmarks only: the sites (Policy.siteHost) of this child's bookmarks and the family bookmarks, all of them (not capped like publicList). */
+    fun hosts(studentId: String): Set<String> = synchronized(lock) {
+        load()
+        if (!Bookmarks.okStudent(studentId)) return emptySet()
+        merged(studentId).map { Policy.siteHost(Policy.hostOf(it["url"] as? String)) }.filter { it.isNotEmpty() }.toSet()
+    }
+
     fun add(studentId: String, url: String, title: String, img: String): Boolean = synchronized(lock) {
         load()
         val norm = Bookmarks.normalizeUrl(url)

@@ -39,10 +39,10 @@ object BookmarkClient {
         return Bookmarks.idTokenOf(parsed)
     }
 
-    /** students/{studentId} with only `appAccess` (the per-app settings), as Firestore REST JSON; null when it can't be read. */
+    /** students/{studentId} with only `appAccess` (the per-app settings) and `web22BookmarksOnly`, as Firestore REST JSON; null when it can't be read. */
     fun student(idToken: String, studentId: String): String? {
         if (!Bookmarks.okStudent(studentId)) return null
-        val (code, text) = request("GET", "${root()}/students/${enc(studentId)}?mask.fieldPaths=appAccess", headers(idToken, json = false), null) ?: return null
+        val (code, text) = request("GET", "${root()}/students/${enc(studentId)}?mask.fieldPaths=appAccess&mask.fieldPaths=web22BookmarksOnly", headers(idToken, json = false), null) ?: return null
         return if (code in 200..299) text else null
     }
 

@@ -140,6 +140,8 @@ class Ed22App : Application() {
     @Volatile private var siteInfo: SiteInfo? = null
     /** lockToEd22 for one child (the last answer; kept when a refresh fails). */
     @Volatile private var lock: Pair<String, Boolean>? = null
+    /** web22BookmarksOnly for one child (the last answer; kept when a refresh fails). */
+    @Volatile private var bookmarksOnly: Pair<String, Boolean>? = null
 
     /**
      * What the parent set that 22 Web enforces itself: lockToEd22 (off unless the parent turned it on, read from students/{sid}.appAccess
@@ -151,6 +153,8 @@ class Ed22App : Application() {
         return org.ed22.web22.core.Gate(
             lockEd22 = lock?.let { it.first == sid && it.second } == true,
             timeUp = info?.let { org.ed22.web22.core.ChildAccess.timeUp(it.tool, SystemClock.elapsedRealtime() - it.at) },
+            bookmarksOnly = bookmarksOnly?.let { it.first == sid && it.second } == true,
+            bookmarkHosts = bookmarks.hosts(sid),
         )
     }
 
@@ -158,6 +162,7 @@ class Ed22App : Application() {
         val token = bookmarkToken() ?: return
         val doc = BookmarkClient.student(token, sid) ?: return
         lock = sid to org.ed22.web22.core.ChildAccess.lockFromStudentDoc(doc)
+        bookmarksOnly = sid to org.ed22.web22.core.ChildAccess.bookmarksOnlyFromStudentDoc(doc)
     }
 
     /**

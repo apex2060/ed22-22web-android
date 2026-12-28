@@ -205,3 +205,20 @@ test('permission handlers deny blocked types; mixed content is cancelled', () =>
   assert.deepEqual(run({ resourceType: 'mainFrame', url: 'http://plain.example/', webContents: https }), {});
   assert.equal(isHttpsPage({ frame: { url: 'https://f/' } }), true);
 });
+
+test('bookmarks only: only ed22.org and the sites of the bookmarks open', () => {
+  const sites = new Set(['khanacademy.org', 'docs.example.com']);
+  const cfg = { alwaysAllowHosts: ['ed22.org'], _bookmarksOnly: () => sites };
+  assert.equal(blockReason('https://www.khanacademy.org/math', cfg), null);
+  assert.equal(blockReason('https://khanacademy.org/', cfg), null);
+  assert.equal(blockReason('https://a.docs.example.com/', cfg), null);
+  assert.equal(blockReason('https://example.com/', cfg), 'not_bookmarked'); // a subdomain bookmark does not open the parent site
+  assert.equal(blockReason('https://www.google.com/search?q=x', cfg), 'not_bookmarked');
+  assert.equal(blockReason('https://us.ed22.org/browser', cfg), null);
+  assert.equal(blockReason('https://us.ed22.org/me', cfg), 'parent_page');
+  assert.equal(blockReason('https://www.google.com/', { ...cfg, _bookmarksOnly: () => null }), null); // off
+  assert.equal(blockReason('https://www.google.com/', { ...cfg, _bookmarksOnly: () => new Set() }), 'not_bookmarked'); // on, no bookmarks
+  assert.equal(settingsOf({ web22BookmarksOnly: true }).bookmarksOnly, true);
+  assert.equal(settingsOf({ web22BookmarksOnly: 'true' }).bookmarksOnly, false);
+  assert.equal(settingsOf({}).bookmarksOnly, false);
+});

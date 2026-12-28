@@ -1259,6 +1259,11 @@ app.whenReady().then(async () => {
     return config.lockToEd22 || child ? config.lockAllowedPaths : null;
   };
   config._access = (type) => accessOf(type, session && session.access, config);
+  // Bookmarks only: the bookmarked sites while students/{sid}.web22BookmarksOnly is on for the chosen child, else null.
+  config._bookmarksOnly = () => {
+    const t = session && session.studentId && session.time && session.time.sid === session.studentId ? session.time : null;
+    return t && t.settings && t.settings.bookmarksOnly && bookmarkStore ? bookmarkStore.hosts(session.studentId) : null;
+  };
   usage = new Usage(path.join(app.getPath('userData'), 'ed22-screentime.json'));
   setInterval(timeTick, 5000);
   filterQueue = new F.FilterQueue({

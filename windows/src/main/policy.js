@@ -9,6 +9,17 @@ function hostOf(url) {
   }
 }
 
+/** A host as bookmarks-only compares it: lower case, no trailing dot, no leading "www.". */
+function siteHost(host) {
+  return String(host || '').toLowerCase().replace(/\.+$/, '').replace(/^www\./, '');
+}
+
+/** Bookmarks-only: host is a bookmarked site or one of its subdomains. */
+function bookmarked(host, sites) {
+  const h = siteHost(host);
+  return [...sites].some((p) => matchesHost(h, p));
+}
+
 function matchesHost(host, pattern) {
   const p = String(pattern).toLowerCase().replace(/^\*\./, '');
   return host === p || host.endsWith('.' + p);
@@ -119,6 +130,12 @@ function blockReason(url, config, opts = {}) {
     if (t) return t;
   }
   if ((config.alwaysAllowHosts || []).some((p) => matchesHost(host, p))) return null;
+  // Bookmarks only (config._bookmarksOnly() returns the bookmarked sites while it is on for this child, else null): every other site
+  // must be the site of one of the child's or family bookmarks.
+  if (typeof config._bookmarksOnly === 'function') {
+    const sites = config._bookmarksOnly();
+    if (sites && !bookmarked(host, sites)) return 'not_bookmarked';
+  }
   if (config.allowlistOnly && !(config.allowedHosts || []).some((p) => matchesHost(host, p))) return 'not_on_allowlist';
   if ((config.blockedHosts || []).some((p) => matchesHost(host, p))) return 'blocked_host';
   if (config.blockedCategories && config.blockedCategories.length && config._categorizer) {
@@ -261,4 +278,4 @@ function accessOf(type, parentChoice, config) {
   return config && ok(config[k]) ? config[k] : 'allow';
 }
 
-module.exports = { LOCK_HOST, DEFAULT_LOCK_PATHS, cleanLockPaths, pathAllowed, lockAllows, withHeadless, stripHeadless, deviceTypes, accessOf, ACCESS_TYPES, isHttpsPage, applyPolicies, blockReason, sanitizeUrlForLog, safeSearchRedirect, hostOf, matchesHost, isEd22Host, isParentMePath };
+module.exports = { LOCK_HOST, DEFAULT_LOCK_PATHS, cleanLockPaths, pathAllowed, lockAllows, withHeadless, stripHeadless, deviceTypes, accessOf, ACCESS_TYPES, isHttpsPage, applyPolicies, blockReason, sanitizeUrlForLog, safeSearchRedirect, hostOf, matchesHost, siteHost, isEd22Host, isParentMePath };
