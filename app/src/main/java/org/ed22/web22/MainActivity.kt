@@ -23,6 +23,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -77,7 +78,6 @@ class MainActivity : AppCompatActivity() {
     private var resumed = false
     private var snapUrl = ""
     private var snapActiveMs = 0L
-    private var snap5mDone = false
     private var lastSnapUrl = ""
     private var lastSnapAt = 0L
     private var loadedSnapRunnable: Runnable? = null
@@ -86,11 +86,11 @@ class MainActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             tracker.tick()
-            if (resumed && snapUrl.isNotEmpty() && !snap5mDone && currentUrl == snapUrl && cover.visibility != View.VISIBLE && timeUp.visibility != View.VISIBLE) {
+            if (resumed && SnapStore.canCaptureUrl(currentUrl) && cover.visibility != View.VISIBLE && timeUp.visibility != View.VISIBLE) {
                 snapActiveMs += 5_000L
-                if (snapActiveMs >= SnapStore.FIVE_MIN_MS) {
-                    snap5mDone = true
-                    takeSnap(snapUrl, "5m")
+                if (snapActiveMs >= SnapStore.TEN_MIN_MS) {
+                    snapActiveMs = 0L
+                    takeSnap(currentUrl, "10m")
                 }
             }
             checkGate()
@@ -208,6 +208,7 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true) // needed for school sign-in (Google/Microsoft)
+        installTypedText()
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -240,11 +241,23 @@ class MainActivity : AppCompatActivity() {
                 currentUrl = url
                 if (!isReload) logVisit(url)
                 updateAddress(url)
+                // Single-page apps (history.pushState) change the URL without onPageStarted/onPageFinished.
+                if (url != snapUrl) {
+                    if (SnapStore.canCaptureUrl(snapUrl) && !SnapStore.shouldSkipExit(lastSnapUrl, lastSnapAt, snapUrl, System.currentTimeMillis())) takeSnap(snapUrl, "exit")
+                    resetSnapPage(url)
+                    if (SnapStore.canCaptureUrl(url)) {
+                        val r = Runnable { if (resumed && currentUrl == url) takeSnap(url, "loaded") }
+                        loadedSnapRunnable = r
+                        handler.postDelayed(r, SnapStore.SETTLE_MS)
+                    }
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 guard?.scanSoon()
+                injectTypedText(view, url)
                 if (url != null && Policy.isEd22Page(url)) injectSiteAuth(url)
+                if (url != currentUrl) return // a single-page navigation already moved on and scheduled its own loaded snap
                 cancelLoadedSnap()
                 if (url != null && SnapStore.canCaptureUrl(url)) {
                     val r = Runnable { if (resumed && currentUrl == url) takeSnap(url, "loaded") }
@@ -370,6 +383,38 @@ class MainActivity : AppCompatActivity() {
         if (url != currentUrl) captureExitSnap()
         if (app.config.youtubeRestrict.isNotEmpty() && Policy.isYouTube(url)) web.loadUrl(url, mapOf("YouTube-Restrict" to app.config.youtubeRestrict))
         else web.loadUrl(url)
+    }
+
+
+    // ---------------- typed text (assets/typed.js) ----------------
+
+    private var typedScript: String? = null
+
+    private fun installTypedText() {
+        typedScript = try { assets.open("typed.js").bufferedReader().use { it.readText() } } catch (e: Exception) { null }
+        val script = typedScript ?: return
+        web.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun post(json: String?) {
+                val sid = app.studentId
+                if (json == null || sid.isEmpty()) return
+                val day = app.log.localDate(System.currentTimeMillis())
+                val already = app.log.readSegment(day).count { it.type == "input" && it.data["studentId"] == sid }
+                val row = org.ed22.web22.core.TypedText.accept(json, sid, already) ?: return
+                app.log.append("input", row)
+            }
+        }, "web22Typed")
+        val boot = "globalThis.__web22TypedSend=function(e){try{web22Typed.post(JSON.stringify(e))}catch(x){}};" + script
+        typedScript = boot
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try { WebViewCompat.addDocumentStartJavaScript(web, boot, setOf("*")) } catch (e: Exception) { }
+        }
+    }
+
+    private fun injectTypedText(view: WebView, url: String?) {
+        if (url == null || !url.startsWith("http") || Policy.isEd22Page(url)) return
+        val boot = typedScript ?: return
+        view.evaluateJavascript(boot, null)
     }
 
     private fun onBlocked(url: String, reason: String) {
@@ -529,14 +574,12 @@ class MainActivity : AppCompatActivity() {
         cancelLoadedSnap()
         if (url != snapUrl) {
             snapUrl = url
-            snapActiveMs = 0L
-            snap5mDone = false
         }
     }
 
     private fun takeSnap(url: String, kind: String) {
         if (cover.visibility == View.VISIBLE || timeUp.visibility == View.VISIBLE) return
-        if (PageSnapper.capture(web, app, io, url, kind, app.studentId)) {
+        if (PageSnapper.capture(this, web, app, io, url, kind, app.studentId)) {
             lastSnapUrl = url
             lastSnapAt = System.currentTimeMillis()
         }

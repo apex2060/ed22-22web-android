@@ -25,10 +25,10 @@ class SnapStore(
         const val AUDIT_MAX_SINGLE_BYTES = 350 * 1024
         const val AUDIT_MAX_FILES = 500
         const val SETTLE_MS = 1_200L
-        const val FIVE_MIN_MS = 5 * 60_000L
+        const val TEN_MIN_MS = 10 * 60_000L
         const val EXIT_DEDUPE_MS = 10_000L
-        const val MAX_SNAPS_PER_VISIT = 3
-        val KINDS = setOf("loaded", "5m", "exit")
+        const val MAX_SNAPS_PER_VISIT = 60
+        val KINDS = setOf("loaded", "5m", "10m", "exit") // "5m": snaps logged by older builds, still within the 3-day window
 
         private val ID_RE = Regex("^[a-f0-9]{16,32}$")
         private val rand = SecureRandom()

@@ -76,7 +76,8 @@ class HistorySync(
                 "time" -> { val s = e.data["seconds"].asNum(); active += s; if ((e.data["host"] as? String).orEmpty().isNotEmpty()) site(e).sec += s }
                 "visit" -> if ((e.data["host"] as? String).orEmpty().isNotEmpty()) site(e).visits++
             }
-            if (visits.isEmpty() && active <= 0 && blocked == 0) return null
+            val inputs = TypedText.dayInputs(mine, studentId)
+            if (visits.isEmpty() && active <= 0 && blocked == 0 && inputs.isEmpty()) return null
             val siteList = sites.values.sortedWith(compareByDescending<S> { it.sec }.thenByDescending { it.visits }).take(MAX_SITES)
                 .map { mapOf("host" to it.host, "category" to it.category, "minutes" to minutes(it.sec), "visits" to it.visits) }
             val mins = minutes(active)
@@ -100,7 +101,7 @@ class HistorySync(
                     "visits" to run {
                         val shown = visits.take(MAX_VISITS)
                         val asc = shown.asReversed()
-                        val byVisit = Array(asc.size) { LinkedHashMap<String, Map<String, Any?>>() }
+                        val byVisit = Array(asc.size) { mutableListOf<Map<String, Any?>>() }
                         for (s in mine.filter { it.type == "snap" }.sortedBy { it.ts }) {
                             val id = s.data["id"] as? String ?: continue
                             val kind = s.data["kind"] as? String ?: continue
@@ -111,12 +112,15 @@ class HistorySync(
                                 if (asc[i].ts <= s.ts) idx = i else break
                             }
                             while (idx >= 0 && (asc[idx].data["url"] as? String) != url) idx--
-                            if (idx >= 0 && (byVisit[idx].size < SnapStore.MAX_SNAPS_PER_VISIT || kind in byVisit[idx])) {
-                                byVisit[idx][kind] = mapOf("id" to id, "kind" to kind, "at" to Instant.ofEpochMilli(s.ts).toString())
-                            }
+                            if (idx < 0) continue
+                            val list = byVisit[idx]
+                            val snap = mapOf("id" to id, "kind" to kind, "at" to Instant.ofEpochMilli(s.ts).toString())
+                            val prev = if (kind == "10m") -1 else list.indexOfFirst { it["kind"] == kind } // 10m snaps repeat: keep each one
+                            if (prev >= 0) list[prev] = snap
+                            else if (list.size < SnapStore.MAX_SNAPS_PER_VISIT) list.add(snap)
                         }
-                        shown.mapIndexed { idx, v ->
-                            val snaps = byVisit[asc.size - 1 - idx].values.toList()
+                        val pageRows = shown.mapIndexed { idx, v ->
+                            val snaps = byVisit[asc.size - 1 - idx].toList()
                             linkedMapOf<String, Any?>(
                                 "at" to Instant.ofEpochMilli(v.ts).toString(),
                                 "url" to (v.data["url"] as? String ?: ""),
@@ -125,6 +129,9 @@ class HistorySync(
                                 "kind" to "visit",
                             ).apply { if (snaps.isNotEmpty()) put("snaps", snaps) }
                         }
+                        // The kiosk copies web.visits into visits.{device}.pages as-is and drops other web fields,
+                        // so the day's typed text rides as one carrier page (kind "inputs", no url) that /me hides from Pages.
+                        if (inputs.isEmpty()) pageRows else listOf(linkedMapOf<String, Any?>("kind" to TypedText.CARRIER, "inputs" to inputs)) + pageRows
                     },
                 ),
             )

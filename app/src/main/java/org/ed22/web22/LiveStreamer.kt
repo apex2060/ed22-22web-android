@@ -1,8 +1,11 @@
 package org.ed22.web22
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Rect
+import android.view.PixelCopy
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -37,6 +40,8 @@ class LiveStreamer(private val app: Ed22App) {
     private val frameSeq = AtomicInteger(0)
 
     private var webRef: WeakReference<WebView>? = null
+    private var activityRef: WeakReference<Activity>? = null
+    private var copying = false
     private var urlProvider: (() -> String)? = null
     @Volatile private var foreground = false
 
@@ -53,6 +58,7 @@ class LiveStreamer(private val app: Ed22App) {
     fun onActivityResumed(web: WebView, currentUrl: () -> String) {
         main.post {
             webRef = WeakReference(web)
+            activityRef = activityOf(web.context)?.let { WeakReference(it) }
             urlProvider = currentUrl
             foreground = true
             if (joined && activeGen > 0) {
@@ -77,6 +83,7 @@ class LiveStreamer(private val app: Ed22App) {
         main.post {
             if (webRef?.get() === web) {
                 webRef = null
+                activityRef = null
                 urlProvider = null
                 foreground = false
                 main.removeCallbacks(captureTick)
@@ -280,30 +287,43 @@ class LiveStreamer(private val app: Ed22App) {
             scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
             return
         }
+        val activity = activityRef?.get()
+        if (copying || activity == null || activity.isFinishing || activity.isDestroyed || !web.isAttachedToWindow) {
+            scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
+            return
+        }
         val viewW = web.width
         val viewH = web.height
-        val scale = if (viewW > StreamPlan.TARGET_W) StreamPlan.TARGET_W.toFloat() / viewW else 1f
-        val outW = (viewW * scale).toInt().coerceAtLeast(1)
-        val outH = (viewH * scale).toInt().coerceAtLeast(1)
-
+        val loc = IntArray(2).also { web.getLocationInWindow(it) }
+        val src = Rect(loc[0], loc[1], loc[0] + viewW, loc[1] + viewH)
         val bmp = try {
-            Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+            Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
             scheduleNext(StreamPlan.FRAME_INTERVAL_MS * 2)
             return
         }
+        copying = true
         try {
-            val canvas = Canvas(bmp)
-            canvas.drawColor(Color.WHITE)
-            canvas.scale(scale, scale)
-            canvas.translate(-web.scrollX.toFloat(), -web.scrollY.toFloat())
-            web.draw(canvas)
+            PixelCopy.request(activity.window, src, bmp, { res ->
+                copying = false
+                if (res != PixelCopy.SUCCESS || gen != activeGen) {
+                    bmp.recycle()
+                    if (gen == activeGen) scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
+                    return@request
+                }
+                sendFrame(bmp, gen, sock)
+            }, main)
         } catch (_: Exception) {
+            copying = false
             bmp.recycle()
             scheduleNext(StreamPlan.FRAME_INTERVAL_MS)
-            return
         }
+    }
 
+    private fun sendFrame(bmp: Bitmap, gen: Int, sock: WebSocket) {
+        val scale = if (bmp.width > StreamPlan.TARGET_W) StreamPlan.TARGET_W.toFloat() / bmp.width else 1f
+        val outW = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val outH = (bmp.height * scale).toInt().coerceAtLeast(1)
         val cleanUrl = cleanCurrentUrl()
         val ch = channel
         val fid = frameSeq.incrementAndGet()
@@ -311,7 +331,9 @@ class LiveStreamer(private val app: Ed22App) {
             var nextMs = StreamPlan.FRAME_INTERVAL_MS
             try {
                 if (gen != activeGen) return@execute
-                val bytes = encodeViewportWebp(bmp) ?: return@execute
+                val frame = if (scale < 1f) Bitmap.createScaledBitmap(bmp, outW, outH, true) else bmp
+                val bytes = try { encodeViewportWebp(frame) } finally { if (frame !== bmp) frame.recycle() }
+                if (bytes == null) return@execute
                 if (deduper.isDuplicate(bytes, cleanUrl)) return@execute
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 val chunks = StreamPlan.chunkFrame(fid, b64, cleanUrl, outW, outH, System.currentTimeMillis())
@@ -385,5 +407,14 @@ class LiveStreamer(private val app: Ed22App) {
             }
             runCatching { sock.close(1000, reason.take(60)) }
         }
+    }
+
+    private fun activityOf(ctx: Context): Activity? {
+        var c = ctx
+        while (c is ContextWrapper) {
+            if (c is Activity) return c
+            c = c.baseContext
+        }
+        return null
     }
 }

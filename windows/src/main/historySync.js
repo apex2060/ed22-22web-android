@@ -87,9 +87,10 @@ class HistorySync {
       minutes: minutesFrom(s.seconds),
       visits: s.visits,
     }));
+    const inputs = this.history.inputs ? this.history.inputs({ studentId, day: date }) : [];
     const pageViews = day.pageViews || visits.length;
     const mins = minutesFrom(day.seconds);
-    if (pageViews === 0 && mins === 0 && !blocked && visits.length === 0) return null;
+    if (pageViews === 0 && mins === 0 && !blocked && visits.length === 0 && inputs.length === 0) return null;
     const top = sites.slice(0, 5).map((s) => s.host.replace(/^www\./, '')).join(', ');
     const summary = [`${mins} min`, `${pageViews} page${pageViews === 1 ? '' : 's'}`, blocked ? `${blocked} blocked` : '', top && `Top: ${top}`]
       .filter(Boolean)
@@ -118,9 +119,10 @@ class HistorySync {
         blocked: day.blocked || blocked,
         sites,
         visits: visits.slice(0, MAX_VISITS),
+        inputs,
       },
     };
-    const hash = crypto.createHash('sha256').update(JSON.stringify({ date, mins, pageViews, blocked: doc.web.blocked, visits })).digest('hex');
+    const hash = crypto.createHash('sha256').update(JSON.stringify({ date, mins, pageViews, blocked: doc.web.blocked, visits, inputs })).digest('hex');
     return { studentId, date, path: activityPath(studentId, date), doc, hash };
   }
 

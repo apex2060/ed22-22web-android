@@ -1,9 +1,12 @@
 package org.ed22.web22
 
+import android.app.Activity
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.webkit.WebView
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
@@ -11,16 +14,18 @@ import org.ed22.web22.core.Policy
 import org.ed22.web22.core.SnapStore
 
 /**
- * Full-page compressed WebP capture for 22 Web's WebView.
- * Renders the document onto an RGB_565 bitmap scaled to <=720px wide and <=4500px tall on the main thread,
- * then compresses to WebP and saves via [SnapStore] + logs a "snap" entry on [io].
+ * Viewport WebP snapshot for 22 Web.
+ * Copies the WebView's on-screen pixels from the activity window (PixelCopy, same as ImageGuard; web.draw()
+ * renders blank on hardware-accelerated WebViews), scales to <=720px wide, then compresses to WebP and
+ * saves via [SnapStore] + logs a "snap" entry on [io].
  */
 object PageSnapper {
     const val TARGET_W = 720
-    const val MAX_H = 4500
     private val QUALITIES = intArrayOf(72, 50, 35)
+    private val main = Handler(Looper.getMainLooper())
 
     fun capture(
+        activity: Activity,
         web: WebView,
         app: Ed22App,
         io: ExecutorService,
@@ -29,28 +34,15 @@ object PageSnapper {
         studentId: String,
     ): Boolean {
         if (kind !in SnapStore.KINDS || studentId.isEmpty() || !SnapStore.canCaptureUrl(rawUrl)) return false
+        if (activity.isFinishing || activity.isDestroyed || !web.isAttachedToWindow) return false
         val viewW = web.width
         val viewH = web.height
         if (viewW <= 0 || viewH <= 0) return false
-        @Suppress("DEPRECATION")
-        val contentH = (web.contentHeight * web.scale).toInt().coerceAtLeast(viewH)
-        val scale = if (viewW > TARGET_W) TARGET_W.toFloat() / viewW else 1f
-        val outW = (viewW * scale).toInt().coerceAtLeast(1)
-        val outH = (contentH * scale).toInt().coerceIn(1, MAX_H)
-
+        val loc = IntArray(2).also { web.getLocationInWindow(it) }
+        val src = Rect(loc[0], loc[1], loc[0] + viewW, loc[1] + viewH)
         val bmp = try {
-            Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+            Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888)
         } catch (e: OutOfMemoryError) {
-            return false
-        }
-        try {
-            val canvas = Canvas(bmp)
-            canvas.drawColor(Color.WHITE)
-            canvas.scale(scale, scale)
-            canvas.translate(web.scrollX.toFloat(), web.scrollY.toFloat())
-            web.draw(canvas)
-        } catch (e: Exception) {
-            bmp.recycle()
             return false
         }
 
@@ -58,21 +50,38 @@ object PageSnapper {
         val host = Policy.hostOf(rawUrl)
         val id = SnapStore.newId()
         val at = System.currentTimeMillis()
-        io.execute {
-            try {
-                val bytes = encodeWebp(bmp) ?: return@execute
-                if (app.snaps.save(id, bytes, at)) {
-                    app.log.append("snap", mapOf(
-                        "id" to id,
-                        "kind" to kind,
-                        "url" to cleanUrl,
-                        "host" to host,
-                        "studentId" to studentId,
-                    ))
+        try {
+            PixelCopy.request(activity.window, src, bmp, { res ->
+                if (res != PixelCopy.SUCCESS) {
+                    bmp.recycle()
+                    return@request
                 }
-            } finally {
-                bmp.recycle()
-            }
+                try {
+                    io.execute {
+                        try {
+                            val scale = if (bmp.width > TARGET_W) TARGET_W.toFloat() / bmp.width else 1f
+                            val out = if (scale < 1f) Bitmap.createScaledBitmap(bmp, TARGET_W, (bmp.height * scale).toInt().coerceAtLeast(1), true) else bmp
+                            val bytes = try { encodeWebp(out) } finally { if (out !== bmp) out.recycle() }
+                            if (bytes != null && app.snaps.save(id, bytes, at)) {
+                                app.log.append("snap", mapOf(
+                                    "id" to id,
+                                    "kind" to kind,
+                                    "url" to cleanUrl,
+                                    "host" to host,
+                                    "studentId" to studentId,
+                                ))
+                            }
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                } catch (e: java.util.concurrent.RejectedExecutionException) {
+                    bmp.recycle() // activity destroyed, io shut down
+                }
+            }, main)
+        } catch (e: Exception) {
+            bmp.recycle()
+            return false
         }
         return true
     }

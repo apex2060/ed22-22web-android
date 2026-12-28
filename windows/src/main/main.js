@@ -442,6 +442,20 @@ function fromUi(handler) {
   };
 }
 
+ipcMain.on('web22:typed', (e, entry) => {
+  if (!history || !ready() || !session || !session.studentId || !entry || typeof entry !== 'object') return;
+  const url = String(entry.url || '');
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return; }
+  if (!/^https?:/i.test(url) || /(^|\.)ed22\.org$/i.test(host)) return;
+  const text = String(entry.text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  if (!text) return;
+  const day = require('./securelog').localDate(Date.now());
+  const already = history.inputs({ studentId: session.studentId, day }).length;
+  if (already >= 200) return;
+  history.recordInput({ studentId: session.studentId, url, host, text });
+  if (historySync) { historySync.enqueue(session.studentId); historySync.flush().catch(() => {}); }
+});
 ipcMain.on('tab:new', fromUi((url) => { if (!timeUp()) createTab(url || HOME_URL); }));
 ipcMain.on('tab:close', fromUi((id) => closeTab(Number(id))));
 ipcMain.on('tab:switch', fromUi((id) => switchTab(Number(id))));

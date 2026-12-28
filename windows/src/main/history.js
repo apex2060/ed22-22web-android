@@ -38,6 +38,30 @@ class HistoryStore {
     return this.log.append('nav', { studentId, url: clean, title: String(title || '').slice(0, 300), kind, tab });
   }
 
+  recordInput({ studentId, url, host, text }) {
+    const clean = cleanUrl(url);
+    if (!studentId || !clean || !/^https?:/i.test(clean) || !text) return null;
+    return this.log.append('input', { studentId, url: clean, host: String(host || hostOf(clean)).slice(0, 200), text: String(text).slice(0, 500) });
+  }
+
+  inputs({ studentId, day }) {
+    const rows = [];
+    let prev = '';
+    for (const e of this.log.readSegment(day)) {
+      if (e.type !== 'input' || !e.data || e.data.studentId !== studentId) continue;
+      const host = String(e.data.host || '');
+      if (/(^|\.)ed22\.org$/i.test(host)) continue;
+      const text = String(e.data.text || '');
+      const url = String(e.data.url || '');
+      const key = url + '\n' + text;
+      if (!text || key === prev) continue;
+      prev = key;
+      rows.push({ at: new Date(e.ts).toISOString(), host, url, text: text.slice(0, 500) });
+      if (rows.length >= 200) break;
+    }
+    return rows.reverse();
+  }
+
   recordTitle({ studentId, ref, title }) {
     if (!studentId || !ref || !title) return;
     this.log.append('nav_title', { studentId, ref, title: String(title).slice(0, 300) });

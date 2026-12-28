@@ -97,7 +97,7 @@ class SnapStoreTest {
         val entries = listOf(
             entry(t1, "visit", mapOf("url" to "https://khanacademy.org/math", "host" to "khanacademy.org", "title" to "Math", "studentId" to fakeStudent)),
             entry(t1 + 1_500, "snap", mapOf("id" to "aaaaaaaaaaaaaaaa", "kind" to "loaded", "url" to "https://khanacademy.org/math", "host" to "khanacademy.org", "studentId" to fakeStudent)),
-            entry(t1 + 300_000, "snap", mapOf("id" to "bbbbbbbbbbbbbbbb", "kind" to "5m", "url" to "https://khanacademy.org/math", "host" to "khanacademy.org", "studentId" to fakeStudent)),
+            entry(t1 + 300_000, "snap", mapOf("id" to "bbbbbbbbbbbbbbbb", "kind" to "10m", "url" to "https://khanacademy.org/math", "host" to "khanacademy.org", "studentId" to fakeStudent)),
             entry(t1 + 400_000, "snap", mapOf("id" to "cccccccccccccccc", "kind" to "exit", "url" to "https://khanacademy.org/math", "host" to "khanacademy.org", "studentId" to fakeStudent)),
             entry(t2, "visit", mapOf("url" to "https://wikipedia.org/wiki/Moon", "host" to "wikipedia.org", "title" to "Moon", "studentId" to fakeStudent)),
             entry(t2 + 1_500, "snap", mapOf("id" to "../evil", "kind" to "loaded", "url" to "https://wikipedia.org/wiki/Moon", "host" to "wikipedia.org", "studentId" to fakeStudent)),
@@ -113,8 +113,29 @@ class SnapStoreTest {
         @Suppress("UNCHECKED_CAST")
         val snaps = visits[1]["snaps"] as List<Map<String, Any?>>
         assertEquals(3, snaps.size)
-        assertEquals(listOf("loaded", "5m", "exit"), snaps.map { it["kind"] })
+        assertEquals(listOf("loaded", "10m", "exit"), snaps.map { it["kind"] })
         assertEquals(listOf("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc"), snaps.map { it["id"] })
+    }
+
+    @Test fun historySyncKeepsEveryRepeatingTenMinuteSnap() {
+        val zone = ZoneId.of("America/Phoenix")
+        val t1 = Instant.parse("2026-12-28T11:29:00Z").toEpochMilli()
+        fun entry(ts: Long, type: String, data: Map<String, Any?>) = SecureLog.Entry(0L, ts, type, data)
+        val url = "https://chatgpt.com/uc/thread"
+        val entries = mutableListOf(
+            entry(t1, "visit", mapOf("url" to url, "host" to "chatgpt.com", "title" to "Chat", "studentId" to fakeStudent)),
+            entry(t1 + 1_500, "snap", mapOf("id" to "aaaaaaaaaaaaaaaa", "kind" to "loaded", "url" to url, "host" to "chatgpt.com", "studentId" to fakeStudent)),
+        )
+        val ids = (1..12).map { "%016x".format(it) }
+        ids.forEachIndexed { i, id -> entries += entry(t1 + (i + 1) * 600_000L, "snap", mapOf("id" to id, "kind" to "10m", "url" to url, "host" to "chatgpt.com", "studentId" to fakeStudent)) }
+        entries += entry(t1 + 7_300_000L, "snap", mapOf("id" to "cccccccccccccccc", "kind" to "exit", "url" to url, "host" to "chatgpt.com", "studentId" to fakeStudent))
+        val doc = HistorySync.buildDay(entries, fakeStudent, "2026-12-28", "install-1", zone)!!
+        @Suppress("UNCHECKED_CAST")
+        val visits = (doc["web"] as Map<String, Any?>)["visits"] as List<Map<String, Any?>>
+        @Suppress("UNCHECKED_CAST")
+        val snaps = visits[0]["snaps"] as List<Map<String, Any?>>
+        assertEquals(listOf("aaaaaaaaaaaaaaaa") + ids + "cccccccccccccccc", snaps.map { it["id"] })
+        assertEquals(List(12) { "10m" }, snaps.map { it["kind"] }.subList(1, 13))
     }
 
     @Test
